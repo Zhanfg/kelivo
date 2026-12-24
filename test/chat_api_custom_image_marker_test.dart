@@ -1053,7 +1053,17 @@ void main() {
   });
 
   group('ChatApiService Responses API structured media paths', () {
-    for (final uri in ['/tmp/clip.mp4', 'https://example.com/clip.mp4']) {
+    for (final (uri, expectedMessage) in [
+      (
+        '/tmp/clip.mp4',
+        'This connection does not support video_read. '
+            'Use GPT-6.3 Astra with an OpenAI API key.',
+      ),
+      (
+        'https://example.com/clip.mp4',
+        'Responses requires a local audio or video file.',
+      ),
+    ]) {
       test('Responses rejects unsupported video input: $uri', () async {
         await expectLater(
           ChatApiService.sendMessageStream(
@@ -1077,7 +1087,7 @@ void main() {
             isA<UnsupportedError>().having(
               (error) => error.message,
               'message',
-              contains('Responses API does not support video input'),
+              contains(expectedMessage),
             ),
           ),
         );
