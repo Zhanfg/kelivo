@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../models/assistant.dart';
+import '../models/backup_encryption_algorithm.dart';
 import '../models/provider_balance_refresh_interval.dart';
+import '../models/world_book_grouping.dart';
 import 'business_data.dart';
 
 enum BusinessKeyDisposition {
@@ -20,7 +22,35 @@ final class BusinessKeyRegistry {
 
   static const balanceRefreshIntervalKey = 'balance_refresh_interval_v1';
   static const balanceRefreshOnReplyKey = 'balance_refresh_on_reply_v1';
+  static const appControlReceiptKey = 'app_control_receipt_key_v1';
+  static const appControlExplainedPrefix = 'app_control_explained_';
+  static const codexClientVersionCacheKey = 'codex_client_version_v1';
   static const modelListMetadataCacheKey = 'model_list_metadata_v1';
+  static const modelSelectorCollapsedGroupsKey =
+      'model_selector_collapsed_groups_v1';
+  static const subagentModelsKey = 'subagent_models_v1';
+  static const mobileSidebarStyleKey = 'mobile_sidebar_style_v1';
+  static const mobileSidebarBlockOrderKey = 'mobile_sidebar_block_order_v1';
+  static const mobileSidebarCenterSearchKey = 'mobile_sidebar_center_search_v1';
+  static const mobileSidebarEntriesKey = 'mobile_sidebar_entries_v1';
+  static const mobileSidebarShowCustomizeKey =
+      'mobile_sidebar_show_customize_in_more_v1';
+  static const mobileSidebarHideSingleAssistantKey =
+      'mobile_sidebar_hide_assistant_when_single_v1';
+  static const desktopRailEntriesKey = 'desktop_rail_entries_v1';
+  static const mediaEntrySeenKey = 'media_entry_seen_v1';
+  static const creationComposerKey = 'creation_composer_v1';
+  static const creationAutoTitleKey = 'creation_auto_title_v1';
+  static const creationTopicViewKey = 'creation_topic_view_v1';
+  static const creationWaitGameKey = 'creation_wait_game_v1';
+
+  static const conversationSearchRecentKey = 'conversation_search_recent_v1';
+  static const desktopShowWindowPinButtonKey =
+      'desktop_show_window_pin_button_v1';
+  static const codeFontSizeKey = 'display_code_font_size_v1';
+  // The macOS AppDelegate reads this device preference at launch.
+  static const macosDockIconFollowsAppearanceKey =
+      'macos_dock_icon_follows_appearance_v1';
 
   static const localOnlyKeys = <String>{
     'window_width_v1',
@@ -31,14 +61,19 @@ final class BusinessKeyRegistry {
     'window_physical_pos_y_v1',
     'window_maximized_v1',
     'linux_hide_title_bar_v1',
+    macosDockIconFollowsAppearanceKey,
+    desktopShowWindowPinButtonKey,
     'desktop_autostart_hidden_v1',
     'desktop_hotkeys_commands_v1',
     'desktop_hotkeys_enabled_v1',
     'display_chat_font_scale_v1',
+    codeFontSizeKey,
     'ios_native_selection_menu_enabled_v1',
     'flutter_log_enabled_v1',
     'model_catalog_auto_update_v1',
     'ollama_model_metadata_v1',
+    appControlReceiptKey,
+    codexClientVersionCacheKey,
     modelListMetadataCacheKey,
   };
 
@@ -53,6 +88,19 @@ final class BusinessKeyRegistry {
   };
 
   static const preferenceKeys = <String>{
+    conversationSearchRecentKey,
+    mobileSidebarStyleKey,
+    mobileSidebarBlockOrderKey,
+    mobileSidebarCenterSearchKey,
+    mobileSidebarEntriesKey,
+    mobileSidebarShowCustomizeKey,
+    mobileSidebarHideSingleAssistantKey,
+    desktopRailEntriesKey,
+    mediaEntrySeenKey,
+    creationComposerKey,
+    creationAutoTitleKey,
+    creationTopicViewKey,
+    creationWaitGameKey,
     'desktop_scheduled_tasks_v1',
     'scheduled_task_results_v1',
     'current_assistant_id_v1',
@@ -60,6 +108,8 @@ final class BusinessKeyRegistry {
     'selected_model_v1',
     'per_chat_model_enabled_v1',
     'pinned_models_v1',
+    subagentModelsKey,
+    modelSelectorCollapsedGroupsKey,
     'provider_group_map_v1',
     'provider_group_collapsed_v1',
     'provider_ungrouped_position_v1',
@@ -71,6 +121,7 @@ final class BusinessKeyRegistry {
     'instruction_injection_group_collapsed_v1',
     'world_books_active_ids_by_assistant_v1',
     'world_books_collapsed_v1',
+    WorldBookGrouping.preferenceKey,
     'search_common_v1',
     'search_selected_v1',
     'search_enabled_v1',
@@ -86,11 +137,13 @@ final class BusinessKeyRegistry {
     'tts_engine_v1',
     'tts_language_v1',
     'tts_cache_network_audio_for_replay_v1',
+    'tts_show_regenerate_speech_v1',
     'asr_services_v1',
     'asr_selected_service_id_v1',
     'webdav_config_v1',
     's3_config_v1',
     'backup_encryption_enabled_v1',
+    BackupEncryptionAlgorithm.preferenceKey,
     'backup_auto_enabled_v1',
     'backup_auto_destination_v1',
     'backup_auto_last_destination_v1',
@@ -115,7 +168,12 @@ final class BusinessKeyRegistry {
     'use_dynamic_color_v1',
     'app_locale_v1',
     'title_model_v1',
+    'image_model_v1',
+    'video_model_v1',
+    'prompt_enhance_model_v1',
+    'prompt_enhance_prompt_v1',
     'title_generation_enabled_v1',
+    'title_on_first_message_v1',
     'title_prompt_v1',
     'title_generation_thinking_enabled_v1',
     'summary_generation_thinking_enabled_v1',
@@ -126,6 +184,8 @@ final class BusinessKeyRegistry {
     'translate_model_v1',
     'translate_prompt_v1',
     'translate_target_lang_v1',
+    'translate_visible_language_codes_v1',
+    'translate_custom_languages_v1',
     'ocr_model_v1',
     'ocr_prompt_v1',
     'ocr_enabled_v1',
@@ -139,6 +199,7 @@ final class BusinessKeyRegistry {
     'compress_prompt_v1',
     'native_compression_v1',
     'compression_defaults_v1',
+    'auto_compression_mode_v1',
     'reasoning_choice_by_model_v1',
     'image_cropper_enabled_v1',
     'image_upload_quality_v1',
@@ -166,6 +227,7 @@ final class BusinessKeyRegistry {
     'display_code_font_is_google_v1',
     'display_app_font_local_path_v1',
     'display_code_font_local_path_v1',
+    'display_terminal_font_local_path_v1',
     'display_app_font_local_alias_v1',
     'display_code_font_local_alias_v1',
     'global_proxy_enabled_v1',
@@ -226,7 +288,10 @@ final class BusinessKeyRegistry {
     if (key == 'providers_order_v1') {
       return BusinessKeyDisposition.providerOrder;
     }
-    if (localOnlyKeys.contains(key) || key.startsWith('restore_')) {
+    if (localOnlyKeys.contains(key) ||
+        key.startsWith(appControlExplainedPrefix) ||
+        key.startsWith('kelivo_update_') ||
+        key.startsWith('restore_')) {
       return BusinessKeyDisposition.localOnly;
     }
     if (discardedKeys.contains(key)) {
@@ -581,7 +646,7 @@ final class BusinessSettingsRouter {
             'recentChatsSummaryMessageCount',
             'memoryOrganizeEveryNTurns',
           },
-          maps: const {'reasoning'},
+          maps: const {'reasoning', 'imageToolDefaults'},
           lists: const {
             'customHeaders',
             'customBody',
@@ -624,6 +689,7 @@ final class BusinessSettingsRouter {
             'balanceMethod',
             'balanceBody',
             'claudePromptCachingTtl',
+            'topUpCurrency',
           },
           booleans: const {
             'enabled',
@@ -637,6 +703,7 @@ final class BusinessSettingsRouter {
             'balanceRefreshOnReply',
             'claudePromptCachingEnabled',
           },
+          numbers: const {'priceRate', 'topUpRate'},
           lists: const {'models', 'apiKeys', 'customHeaders', 'customBody'},
           objectLists: const {'balanceHeaders'},
           maps: const {
@@ -1089,6 +1156,13 @@ final class BusinessSettingsRouter {
           kind,
           payload,
           strings: const {'apiKey', 'url'},
+          stringLists: const {'apiKeys'},
+        );
+      case 'keenable':
+        _validateKnownFields(
+          kind,
+          payload,
+          strings: const {'apiKey'},
           stringLists: const {'apiKeys'},
         );
       case 'zhipu':

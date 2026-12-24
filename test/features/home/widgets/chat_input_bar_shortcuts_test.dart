@@ -10,6 +10,7 @@ import 'package:Kelivo/core/providers/assistant_provider.dart';
 import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
+import 'package:Kelivo/shared/text_input/message_editing_controller.dart';
 import 'package:Kelivo/shared/widgets/long_message_editor.dart';
 
 import '../../../support/business_test_harness.dart';
@@ -21,7 +22,7 @@ void main() {
     TargetPlatform.linux,
   });
 
-  Future<void> pumpBar(
+  Future<SettingsProvider> pumpBar(
     WidgetTester tester,
     TextEditingController controller,
     List<ChatInputData> submissions, {
@@ -70,6 +71,7 @@ void main() {
     );
     focus.requestFocus();
     await tester.pumpAndSettle();
+    return settings;
   }
 
   Future<void> pressEnter(
@@ -280,39 +282,177 @@ void main() {
     );
   }
 
+  for (final longDraft in [false, true]) {
+    testWidgets(
+      'mobile Enter follows its setting across the tablet breakpoint '
+      '(${longDraft ? 'long' : 'short'} draft)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(400, 800);
+        addTearDown(tester.view.reset);
+        final source = longDraft ? 'draft line\n' * 300 : 'draft line';
+        final controller = TextEditingController(text: source);
+        addTearDown(controller.dispose);
+        final submissions = <ChatInputData>[];
+        final settings = await pumpBar(tester, controller, submissions);
+        expect(
+          find.byType(CodeEditor),
+          longDraft ? findsOneWidget : findsNothing,
+        );
+
+        for (final enabled in [false, true]) {
+          // A conflicting desktop shortcut must have no effect on mobile.
+          await settings.setDesktopSendShortcut(
+            enabled ? DesktopSendShortcut.ctrlEnter : DesktopSendShortcut.enter,
+          );
+          await settings.setEnterToSendOnMobile(enabled);
+          for (final width in [400.0, 899.0, 900.0, 1200.0, 899.0]) {
+            tester.view.physicalSize = Size(width, 800);
+            controller.value = TextEditingValue(
+              text: source,
+              selection: const TextSelection.collapsed(offset: 5),
+            );
+            final editor = tester.widget<LongMessageEditor>(
+              find.byType(LongMessageEditor),
+            );
+            editor.focusNode!.requestFocus();
+            await tester.pumpAndSettle();
+            final action = longDraft
+                ? tester
+                      .widget<CodeEditor>(find.byType(CodeEditor))
+                      .textInputAction
+                : tester
+                      .widget<TextField>(find.byType(TextField))
+                      .textInputAction;
+            expect(
+              action,
+              enabled ? TextInputAction.send : TextInputAction.newline,
+            );
+            submissions.clear();
+            final handled = await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            if (!enabled && !longDraft) {
+              // The ordinary field lets the IME deliver the editing value.
+              expect(handled, isFalse, reason: 'width=$width');
+              tester.testTextInput.updateEditingValue(
+                controller.value.replaced(controller.selection, '\n'),
+              );
+            }
+            await tester.pumpAndSettle();
+            expect(
+              submissions.map((e) => e.text),
+              enabled ? [source.trim()] : isEmpty,
+            );
+            expect(
+              controller.text,
+              enabled ? source : source.replaceRange(5, 5, '\n'),
+            );
+          }
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+  }
+
   testWidgets(
-    'mobile Enter remains a newline when mobile send is disabled',
+    'mobile chat keeps sentence capitalization when switching editors',
     (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(400, 800);
-      addTearDown(tester.view.reset);
-      final controller = TextEditingController(text: 'draft');
+      final controller = TextEditingController();
       addTearDown(controller.dispose);
-      final submissions = <ChatInputData>[];
-      await pumpBar(tester, controller, submissions);
-      controller.selection = const TextSelection.collapsed(offset: 5);
-      await tester.pump();
-      expect(await tester.sendKeyEvent(LogicalKeyboardKey.enter), isFalse);
-      expect(
-        tester.widget<TextField>(find.byType(TextField)).textInputAction,
-        TextInputAction.newline,
+      await pumpBar(tester, controller, []);
+
+      void expectSentenceKeyboard() {
+        expect(tester.testTextInput.hasAnyClients, isTrue);
+        expect(
+          tester.testTextInput.setClientArgs?['textCapitalization'],
+          TextCapitalization.sentences.toString(),
+        );
+      }
+
+      expectSentenceKeyboard();
+      tester.testTextInput.enterText('lowercase. still lowercase');
+      await tester.pumpAndSettle();
+      expect(controller.text, 'lowercase. still lowercase');
+
+      final draft = 'draft line\n' * 300;
+      controller.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
       );
-      // The unhandled Enter is forwarded to the native text input, which
-      // returns the edit; widget tests have no native keyboard to do that.
-      tester.testTextInput.updateEditingValue(
-        const TextEditingValue(
-          text: 'draft\n',
-          selection: TextSelection.collapsed(offset: 6),
-        ),
-      );
-      await tester.pump();
-      expect(submissions, isEmpty);
-      expect(controller.text, 'draft\n');
+      await tester.pumpAndSettle();
+      expect(find.byType(CodeEditor), findsOneWidget);
+      expectSentenceKeyboard();
+
+      controller.clear();
+      await tester.pumpAndSettle();
+      // Check the keyboard requested by the new field on the next tap.
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expectSentenceKeyboard();
       await tester.pumpWidget(const SizedBox.shrink());
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.android,
       TargetPlatform.iOS,
     }),
+  );
+
+  testWidgets(
+    'Android native long editor keeps capitalization when updating the IME action',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(899, 800);
+      addTearDown(tester.view.reset);
+      final document = MessageEditingController(
+        text: 'draft line\n' * 300,
+        nativeInputEnabled: true,
+      );
+      Map<Object?, Object?>? nativeConfig;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        document.inputChannel,
+        (call) async {
+          if (call.method == 'open' || call.method == 'configure') {
+            nativeConfig = call.arguments['configuration'] as Map;
+          }
+          if (call.method == 'close' || call.method == 'flush') {
+            return {'revision': 0};
+          }
+          return null;
+        },
+      );
+      final settings = await pumpBar(tester, document, []);
+      expect(
+        nativeConfig?['textCapitalization'],
+        TextCapitalization.sentences.toString(),
+      );
+      for (final width in [899.0, 900.0, 1200.0, 899.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpAndSettle();
+        for (final enabled in [true, false]) {
+          await settings.setEnterToSendOnMobile(enabled);
+          await tester.pumpAndSettle();
+          expect(document.hasNativeInput, isTrue);
+          expect(
+            nativeConfig?['inputAction'],
+            (enabled ? TextInputAction.send : TextInputAction.newline)
+                .toString(),
+          );
+          expect(
+            nativeConfig?['textCapitalization'],
+            TextCapitalization.sentences.toString(),
+          );
+        }
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await document.disposeAfterInput();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        document.inputChannel,
+        null,
+      );
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
   );
 }

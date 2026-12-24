@@ -7,6 +7,8 @@ import 'package:Kelivo/core/services/tts/network_tts.dart';
 import 'package:Kelivo/desktop/setting/tts_services_pane.dart';
 import 'package:Kelivo/features/settings/pages/tts_services_page.dart';
 import 'package:Kelivo/features/settings/widgets/voice_service_widgets.dart';
+import 'package:Kelivo/shared/widgets/snackbar.dart';
+import 'package:Kelivo/shared/widgets/ios_switch.dart';
 import 'package:Kelivo/icons/lucide_adapter.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:flutter/gestures.dart';
@@ -23,6 +25,9 @@ void main() {
   const ttsChannel = MethodChannel('flutter_tts');
   const audioGlobalChannel = MethodChannel('xyz.luan/audioplayers.global');
   const audioChannel = MethodChannel('xyz.luan/audioplayers');
+  final geminiModelField = find.byWidgetPredicate(
+    (w) => w is TextField && w.controller?.text == 'gemini-3.8-flash-lite-tts',
+  );
 
   setUp(() {
     SharedPreferences.setMockInitialValues(const {});
@@ -93,7 +98,10 @@ void main() {
 
     expect(find.text('Add TTS Service'), findsOneWidget);
     expect(find.byType(BottomSheet), findsNothing);
-    expect(find.text('OpenAI'), findsWidgets);
+    expect(find.text('OpenAI Realtime'), findsWidgets);
+    expect(find.text('OpenAI Compatible'), findsOneWidget);
+    expect(find.text('Endpoint'), findsOneWidget);
+    expect(find.text('Style / voice description'), findsOneWidget);
     expect(find.text('xAI'), findsOneWidget);
 
     await tester.tap(find.text('xAI'));
@@ -109,40 +117,45 @@ void main() {
     expect(find.text('Language'), findsOneWidget);
   });
 
-  testWidgets('mobile TTS settings button opens playback settings', (
-    tester,
-  ) async {
-    final settings = SettingsProvider(createBusinessTestPreferences());
-    final tts = TtsProvider(preferences: createBusinessTestPreferences());
-    addTearDown(tts.dispose);
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'TTS settings gate regeneration on cached playback (desktop=$desktop)',
+      (tester) async {
+        final settings = SettingsProvider(createBusinessTestPreferences());
+        final tts = TtsProvider(preferences: createBusinessTestPreferences());
+        addTearDown(tts.dispose);
+        await _pumpVoiceServices(
+          tester,
+          settings: settings,
+          tts: tts,
+          desktop: desktop,
+        );
+        await tester.tap(find.byTooltip('TTS settings'));
+        await tester.pumpAndSettle();
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<SettingsProvider>.value(value: settings),
-          ChangeNotifierProvider<TtsProvider>.value(value: tts),
-        ],
-        child: const MaterialApp(
-          localizationsDelegates: [
-            AppLocalizations.delegate,
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-          ],
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: TtsServicesPage(),
-        ),
-      ),
+        expect(find.text('TTS Settings'), findsOneWidget);
+        expect(find.text('Auto-play Assistant Replies'), findsOneWidget);
+        expect(find.text('Reuse Audio for Replay'), findsOneWidget);
+        expect(find.text('Text Selection'), findsOneWidget);
+        Finder toggle(String label) => find.byWidgetPredicate(
+          (widget) => widget is IosSwitch && widget.semanticLabel == label,
+        );
+        final reuse = toggle('Reuse Audio for Replay');
+        final regenerate = toggle('Show “Regenerate Speech”');
+        expect(regenerate, findsNothing);
+        await tester.tap(reuse);
+        await tester.pumpAndSettle();
+        expect(tester.widget<IosSwitch>(regenerate).value, isFalse);
+        await tester.tap(regenerate);
+        await tester.pumpAndSettle();
+        expect(tts.showRegenerateSpeech, isTrue);
+        await tester.tap(reuse);
+        await tester.pumpAndSettle();
+        expect(regenerate, findsNothing);
+        expect(tts.showRegenerateSpeech, isFalse);
+      },
     );
-
-    await tester.tap(find.byTooltip('TTS settings'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('TTS Settings'), findsOneWidget);
-    expect(find.text('Auto-play Assistant Replies'), findsOneWidget);
-    expect(find.text('Reuse Audio for Replay'), findsOneWidget);
-    expect(find.text('Text Selection'), findsOneWidget);
-  });
+  }
 
   testWidgets('mobile TTS editor exposes provider advanced fields', (
     tester,
@@ -172,6 +185,10 @@ void main() {
 
     await tester.tap(find.byTooltip('Add'));
     await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Gemini'));
+    await tester.pumpAndSettle();
+    expect(geminiModelField, findsOneWidget);
 
     await tester.tap(find.text('MiniMax'));
     await tester.pumpAndSettle();
@@ -309,7 +326,16 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await selectProvider('OpenAI', 'Fish Audio');
+    expect(find.text('Endpoint'), findsOneWidget);
+    expect(find.text('Style / voice description'), findsOneWidget);
+    await selectProvider('OpenAI Realtime', 'OpenAI Compatible');
+    expect(find.text('API Base URL'), findsOneWidget);
+    expect(find.text('Style / voice description'), findsNothing);
+
+    await selectProvider('OpenAI Compatible', 'Gemini');
+    expect(geminiModelField, findsOneWidget);
+
+    await selectProvider('Gemini', 'Fish Audio');
     expect(find.text('Temperature'), findsOneWidget);
     expect(find.text('Top P'), findsOneWidget);
     expect(find.text('Latency'), findsOneWidget);
@@ -353,6 +379,101 @@ void main() {
 
   for (final desktop in [false, true]) {
     testWidgets(
+      'Volcengine presets and custom voices on ${desktop ? 'desktop' : 'mobile'}',
+      (tester) async {
+        if (!desktop) {
+          tester.view.physicalSize = const Size(430, 1000);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+        }
+        final settings = SettingsProvider(createBusinessTestPreferences());
+        final tts = TtsProvider(preferences: createBusinessTestPreferences());
+        addTearDown(tts.dispose);
+        await _pumpVoiceServices(
+          tester,
+          settings: settings,
+          tts: tts,
+          desktop: desktop,
+        );
+        Future<void> tap(Finder finder) async {
+          await tester.ensureVisible(finder);
+          await tester.pumpAndSettle();
+          await tester.tap(finder);
+          await tester.pumpAndSettle();
+        }
+
+        Finder field(String value) => find.byWidgetPredicate(
+          (w) => w is TextField && w.controller?.text == value,
+        );
+        final apiKey = find.byWidgetPredicate(
+          (w) => w is TextField && w.obscureText,
+        );
+        await tap(find.byTooltip('Add'));
+        await tester.enterText(apiKey, 'unrelated-key');
+        if (desktop) await tap(find.text('OpenAI Realtime').first);
+        await tap(find.text('Volcengine'));
+        expect(tester.widget<TextField>(apiKey).controller?.text, isEmpty);
+        expect(find.text('Doubao Speech API Key'), findsOneWidget);
+        expect(find.text('X-Api-Key only'), findsOneWidget);
+        expect(field(VolcengineTtsModel.v3.baseUrl), findsOneWidget);
+        expect(find.text('Tuanzi'), findsOneWidget);
+        await tester.enterText(apiKey, 'speech-key');
+        await tap(find.text('Seed TTS 3.0'));
+        await tap(find.text('Seed TTS 2.0'));
+        expect(field(VolcengineTtsModel.v2.baseUrl), findsOneWidget);
+        await tap(find.text('Vivi'));
+        await tap(find.text('Yunzhou'));
+        await tap(desktop ? find.text('Add').last : find.byTooltip('Add'));
+        final saved = settings.selectedTtsService as VolcengineTtsOptions;
+        expect(saved.model, VolcengineTtsModel.v2);
+        expect(saved.voiceId, 'zh_male_m191_uranus_bigtts');
+        await tap(_iconBeside('Volcengine', Lucide.Settings2));
+        expect(find.text('Yunzhou'), findsOneWidget);
+        expect(tester.widget<TextField>(apiKey).controller?.text, 'speech-key');
+        const gateway = 'https://gateway.example/voice';
+        await tester.enterText(field(saved.baseUrl), gateway);
+        await tap(find.text('Seed TTS 2.0'));
+        await tap(find.text('Seed TTS 3.0'));
+        expect(field(gateway), findsOneWidget);
+        await tap(find.text('Tuanzi'));
+        await tap(find.text('Custom'));
+        expect(find.text('Voice ID'), findsOneWidget);
+        final save = desktop ? find.text('Save') : find.byTooltip('Save');
+        await tap(save);
+        expect(settings.ttsServices.single.toJson(), saved.toJson());
+        expect(find.text('Voice ID'), findsOneWidget);
+        expect(
+          AppSnackBarManager().activeToasts.first.notification.message,
+          'Enter a valid voice ID for the selected model.',
+        );
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).last, 'my-voice');
+        await tap(save);
+        final edited = settings.selectedTtsService as VolcengineTtsOptions;
+        expect(edited.id, saved.id);
+        expect(edited.model, VolcengineTtsModel.v3);
+        expect(edited.baseUrl, gateway);
+        expect(edited.voiceId, 'my-voice');
+        await tap(_iconBeside('Volcengine', Lucide.Settings2));
+        expect(find.text('Custom'), findsOneWidget);
+        expect(field('my-voice'), findsOneWidget);
+        if (desktop) {
+          await tap(
+            find.descendant(
+              of: find.byType(VoiceServiceSelectRow<NetworkTtsKind>),
+              matching: find.text('Volcengine'),
+            ),
+          );
+        }
+        await tap(find.text('DeepSeek'));
+        expect(tester.widget<TextField>(apiKey).controller?.text, isEmpty);
+        expect(find.text('X-Api-Key only'), findsNothing);
+      },
+    );
+
+    testWidgets(
       'adds and edits a DeepSeek voice on ${desktop ? 'desktop' : 'mobile'}',
       (tester) async {
         if (!desktop) {
@@ -373,7 +494,7 @@ void main() {
         await tester.tap(find.byTooltip('Add'));
         await tester.pumpAndSettle();
         if (desktop) {
-          await tester.tap(find.text('OpenAI').first);
+          await tester.tap(find.text('OpenAI Realtime').first);
           await tester.pumpAndSettle();
         }
         await tester.tap(find.text('DeepSeek'));
@@ -418,6 +539,88 @@ void main() {
         final edited = settings.ttsServices.single as DeepSeekTtsOptions;
         expect(edited.id, saved.id);
         expect(edited.voiceId, 'stella');
+      },
+    );
+  }
+
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'adds, validates, and edits an OpenAI Realtime voice on ${desktop ? 'desktop' : 'mobile'}',
+      (tester) async {
+        if (!desktop) {
+          tester.view.physicalSize = const Size(430, 1000);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+        }
+        final settings = SettingsProvider(createBusinessTestPreferences());
+        final tts = TtsProvider(preferences: createBusinessTestPreferences());
+        addTearDown(tts.dispose);
+        await _pumpVoiceServices(
+          tester,
+          settings: settings,
+          tts: tts,
+          desktop: desktop,
+        );
+        await tester.tap(find.byTooltip('Add'));
+        await tester.pumpAndSettle();
+
+        final keyField = find.byWidgetPredicate(
+          (w) => w is TextField && w.obscureText,
+        );
+        final endpointField = find.byWidgetPredicate(
+          (w) =>
+              w is TextField &&
+              w.decoration?.hintText == 'wss://api.openai.com/v1/realtime',
+        );
+        final instructionField = find.byWidgetPredicate(
+          (w) => w is TextField && w.maxLines == 3,
+        );
+        await tester.enterText(keyField, 'rt-key');
+        await tester.enterText(
+          endpointField,
+          'https://api.openai.com/v1/realtime',
+        );
+        await tester.tap(
+          desktop ? find.text('Add').last : find.byTooltip('Add'),
+        );
+        await tester.pumpAndSettle();
+        expect(settings.ttsServices, isEmpty);
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(endpointField, 'wss://proxy.example/realtime');
+        await tester.enterText(instructionField, 'Speak calmly');
+        await tester.tap(
+          desktop ? find.text('Add').last : find.byTooltip('Add'),
+        );
+        await tester.pumpAndSettle();
+
+        final saved = settings.selectedTtsService as OpenAiRealtimeTtsOptions;
+        expect(saved.name, 'OpenAI Realtime');
+        expect(saved.apiKey, 'rt-key');
+        expect(saved.websocketUrl, 'wss://proxy.example/realtime');
+        expect(saved.model, 'gpt-realtime-2.1-mini');
+        expect(saved.voice, 'alloy');
+        expect(saved.instruction, 'Speak calmly');
+
+        await tester.tap(_iconBeside('OpenAI Realtime', Lucide.Settings2));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(endpointField).controller?.text,
+          'wss://proxy.example/realtime',
+        );
+        expect(
+          tester.widget<TextField>(instructionField).controller?.text,
+          'Speak calmly',
+        );
+        await tester.enterText(instructionField, 'Speak briskly');
+        await tester.tap(desktop ? find.text('Save') : find.byTooltip('Save'));
+        await tester.pumpAndSettle();
+
+        final edited = settings.ttsServices.single as OpenAiRealtimeTtsOptions;
+        expect(edited.id, saved.id);
+        expect(edited.instruction, 'Speak briskly');
       },
     );
   }
@@ -602,7 +805,7 @@ OpenAiTtsOptions _tts(String id, String name) {
     name: name,
     apiKey: 'test-key',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini-tts',
+    model: 'tts-1',
     voice: 'alloy',
   );
 }

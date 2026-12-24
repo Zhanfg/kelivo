@@ -14,6 +14,8 @@ List<String> availableLocalToolIds() => [
 
 IconData localToolIcon(String id) {
   switch (id) {
+    case LocalToolNames.generateImage:
+      return Lucide.Palette;
     case LocalToolNames.timeInfo:
       return Lucide.clock;
     case LocalToolNames.clipboard:
@@ -30,8 +32,14 @@ IconData localToolIcon(String id) {
       return Lucide.Calendar;
     case LocalToolNames.calendarCreate:
       return Lucide.CalendarPlus;
+    case LocalToolNames.calendarUpdate:
+      return Lucide.CalendarClock;
+    case LocalToolNames.calendarDelete:
+      return Lucide.CalendarX;
     case LocalToolNames.currentLocation:
       return Lucide.MapPin;
+    case LocalToolNames.appControl:
+      return Lucide.Settings2;
     case LocalToolNames.phoneControl:
       return Lucide.Smartphone;
     case LocalToolNames.browser:
@@ -53,6 +61,8 @@ IconData localToolIcon(String id) {
 
 String localToolTitle(AppLocalizations l10n, String id) {
   switch (id) {
+    case LocalToolNames.generateImage:
+      return l10n.creationLocalToolTitle;
     case LocalToolNames.timeInfo:
       return l10n.assistantEditLocalToolTimeInfoTitle;
     case LocalToolNames.clipboard:
@@ -69,8 +79,14 @@ String localToolTitle(AppLocalizations l10n, String id) {
       return l10n.assistantEditLocalToolCalendarQueryTitle;
     case LocalToolNames.calendarCreate:
       return l10n.assistantEditLocalToolCalendarCreateTitle;
+    case LocalToolNames.calendarUpdate:
+      return l10n.assistantEditLocalToolCalendarUpdateTitle;
+    case LocalToolNames.calendarDelete:
+      return l10n.assistantEditLocalToolCalendarDeleteTitle;
     case LocalToolNames.currentLocation:
       return l10n.assistantEditLocalToolLocationTitle;
+    case LocalToolNames.appControl:
+      return l10n.appControlTitle;
     case LocalToolNames.phoneControl:
       return l10n.phoneControlTitle;
     case LocalToolNames.browser:

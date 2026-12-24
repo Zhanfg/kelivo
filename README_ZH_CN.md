@@ -56,6 +56,32 @@ Kelivo 不只是聊天。模型可以联网搜索、调用 MCP 服务器、按�
 </tr>
 <tr>
 <td width="180" align="center" valign="middle">
+  <a href="https://go.toter.me/?from=kelivo"><img src="docs/sponsors/sean-ai.png" alt="Sean AI" width="150"></a><br />
+  <b><a href="https://go.toter.me/?from=kelivo">Sean AI</a></b>
+</td>
+<td valign="middle">感谢 <a href="https://go.toter.me/?from=kelivo">Sean AI</a> 对 Kelivo 的赞助！无需注册或填写密钥，打开 Kelivo 即可免费试聊 20 次。提供入梦、DeepSeek、Gemini、Claude 等热门模型，陪伴创作、日常畅聊都拿手。注册、每日签到可领免费额度，<a href="https://go.toter.me/buy?from=kelivo">官网包月</a>不限次数畅聊。</td>
+</tr>
+<tr>
+<td width="180" align="center" valign="middle">
+  <a href="https://layso.ai">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/sponsors/layso-ai-dark.png">
+      <img src="docs/sponsors/layso-ai.png" alt="LAYSO AI" width="150">
+    </picture>
+  </a><br />
+  <b><a href="https://layso.ai">LAYSO AI</a></b>
+</td>
+<td valign="middle">感谢 <a href="https://layso.ai">LAYSO AI</a> 对 Kelivo 的赞助！一个 API Key 畅享 Claude、GPT、Gemini、DeepSeek、Grok、Codex 等主流 AI 模型，完全兼容 OpenAI 接口。精选模型低至官方价格 1 折以下，按量计费，无需订阅，智能路由，轻松接入 Kelivo 等主流 AI 客户端。<a href="https://layso.ai">点击注册</a>即送 1🍪，邀请好友注册，双方各得 1🍪，好友每次充值均可享受推广返佣，让 AI 使用更省钱，邀请好友持续赚收益！</td>
+</tr>
+<tr>
+<td width="180" align="center" valign="middle">
+  <a href="https://console.x6.ai/register?code=gEu7fmAi"><img src="docs/sponsors/x6-ai.png" alt="x6.ai" width="150"></a><br />
+  <b><a href="https://console.x6.ai/register?code=gEu7fmAi">x6.ai</a></b>
+</td>
+<td valign="middle">感谢 <a href="https://console.x6.ai/register?code=gEu7fmAi">x6.ai</a> 对 Kelivo 的赞助！一个 Key 畅用 Claude、GPT、Gemini、DeepSeek、Grok 等主流模型，完全兼容 OpenAI 接口。订阅套餐超划算，低至每月 5 美元，折合人民币每天 1 块钱。提供 Windows、Mac、安卓、iPhone、鸿蒙全平台客户端，免配置、开箱即用，新手也能轻松上手。<a href="https://console.x6.ai/register?code=gEu7fmAi">点击注册</a>，首充立减 20%。</td>
+</tr>
+<tr>
+<td width="180" align="center" valign="middle">
   <a href="https://sui-xiang.com"><img src="docs/sponsors/suixiang.jpg" alt="随想AI中转" width="150"></a><br />
   <b><a href="https://sui-xiang.com">随想AI中转</a></b>
 </td>
@@ -63,15 +89,16 @@ Kelivo 不只是聊天。模型可以联网搜索、调用 MCP 服务器、按�
 </tr>
 <tr>
 <td width="180" align="center" valign="middle">
-  <a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="150"></a>
+  <a href="https://api.mutoken.top"><img src="docs/sponsors/mumu-api.png" alt="Mumu API" width="150"></a><br />
+  <b><a href="https://api.mutoken.top">Mumu API</a></b>
 </td>
-<td valign="middle"><b><a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo">MaruCode</a></b> 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余。本站不搞充值营销套路，主要提供 Codex（GPT 6.2 Astra Sol 等）、Claude Code（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，独家支持 WebSocket 协议，Cache Hit 90%+，明码标价（Codex 0.3x，CC 1.7x）。站内 3K 人，欢迎学校、企业、工作室和个人对接。<a href="https://images-2.muteki.site">生图工作台🖼️</a></td>
+<td valign="middle">感谢 <a href="https://api.mutoken.top">Mumu API</a> 对 Kelivo 的赞助！Mumu API ——稳定直连、不掺水、不存对话的 1:1 透明汇率中转站，覆盖 GPT、Claude、Gemini 等主流模型。<br />输入 <code>kelivo</code> 即可领取专属限时额度！</td>
 </tr>
 <tr>
 <td width="180" align="center" valign="middle">
-  <b><a href="https://ai.ota1245.top/">砂糖酒馆</a></b>
+  <a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="150"></a>
 </td>
-<td valign="middle">感谢<a href="https://ai.ota1245.top/">砂糖酒馆</a>对本项目的赞助！砂糖酒馆主营角色聊天，按次收费，价格透明。提供 Gemini、Claude、DeepSeek、GLM 等主流文本模型，以及 NAI 生图、TTS 和视频模型。注重隐私，无数据倒卖，无模型掺水，充值额度 1:1。<a href="https://www.16688.com.cn/shop/S929990">购买链接</a>。</td>
+<td valign="middle"><b><a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo">MaruCode</a></b> 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余。本站不搞充值营销套路，主要提供 Codex（GPT 6.2 Astra Sol 等）、Claude Code（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，独家支持 WebSocket 协议，Cache Hit 90%+，明码标价（Codex 0.3x，CC 1.7x）。站内 3K 人，欢迎学校、企业、工作室和个人对接。<a href="https://images-2.muteki.site">生图工作台🖼️</a></td>
 </tr>
 </table>
 
@@ -96,6 +123,8 @@ Kelivo 不只是聊天。模型可以联网搜索、调用 MCP 服务器、按�
 | Windows | [GitHub Releases](https://github.com/Chevey339/kelivo/releases/latest) | 安装程序（`setup.exe`）或免安装 ZIP | Windows 10 / 11 |
 | Linux | [GitHub Releases](https://github.com/Chevey339/kelivo/releases/latest) | AppImage、DEB、RPM、tar.gz | x86_64 |
 | HarmonyOS | [kelivo-ohos](https://github.com/Chevey339/kelivo-ohos) | 在独立仓库中维护 | — |
+
+Linux 使用系统播放器播放视频。使用 AppImage 或 tar.gz 时，安装 `ffmpeg` 即可为视频生成封面。
 
 官网的[下载页](https://kelivo.psycheas.top/downloads)提供同样的安装包。
 

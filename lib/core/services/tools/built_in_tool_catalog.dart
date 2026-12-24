@@ -3,10 +3,12 @@ import '../../services/memory/memory_tools.dart';
 import '../../services/search/search_tool_service.dart';
 import '../../services/search/web_fetch_tool_service.dart';
 import '../../../features/home/services/local_tools_service.dart';
+import '../subagent/delegation.dart';
 import '../workspace/workspace_tools_service.dart';
+import 'generate_image_tool.dart';
 import 'view_image_tool.dart';
 
-enum BuiltInToolGroup { search, images, memory, local, workspace }
+enum BuiltInToolGroup { search, images, delegation, memory, local, workspace }
 
 class BuiltInToolCatalogEntry {
   const BuiltInToolCatalogEntry({
@@ -57,6 +59,16 @@ abstract final class BuiltInToolCatalog {
         ),
         group: BuiltInToolGroup.images,
       ),
+      BuiltInToolCatalogEntry(
+        name: GenerateImageTool.name,
+        defaultDefinition: GenerateImageTool.definition(allowReferences: true),
+        group: BuiltInToolGroup.images,
+      ),
+      BuiltInToolCatalogEntry(
+        name: Delegation.name,
+        defaultDefinition: Delegation.definition(const [], forCatalog: true),
+        group: BuiltInToolGroup.delegation,
+      ),
     ];
 
     final memoryDefs = legacyMemoryMode
@@ -75,6 +87,7 @@ abstract final class BuiltInToolCatalog {
     }
 
     for (final name in LocalToolNames.all) {
+      if (name == GenerateImageTool.name) continue;
       if (!LocalToolsService.isAvailableOnThisPlatform(name)) continue;
       out.add(
         BuiltInToolCatalogEntry(

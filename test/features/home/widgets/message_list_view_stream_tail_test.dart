@@ -164,6 +164,196 @@ void main() {
     },
   );
 
+  testWidgets(
+    'app control keeps the reading line stable during approval changes and tool details',
+    (tester) async {
+      tester.view.physicalSize = const Size(440, 450);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final key = GlobalKey<_ProbeHarnessState>();
+      await tester.pumpWidget(_ProbeHarness(key: key));
+      final state = key.currentState!;
+      final pending = ToolCallPart(
+        jsonEncode({
+          'id': 'approval',
+          'name': 'kelivo',
+          'arguments': {
+            'description': 'Check selected provider',
+            'command': 'kelivo provider remove Relay',
+          },
+        }),
+      );
+      final parts = [
+        pending,
+        for (var i = 0; i < 22; i++)
+          ToolCallPart(
+            jsonEncode({
+              'id': 'edit-$i',
+              'name': 'kelivo',
+              'arguments': {'description': 'Read position $i'},
+              'content': 'Saved change $i',
+              'metadata': {
+                'appControl': {'status': 'done', 'read': false},
+              },
+            }),
+          ),
+      ];
+      state.pushParts(parts);
+      Future<void> frames() async {
+        for (var i = 0; i < 26; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      await frames();
+      final marker = find.text('Read position 10');
+      await Scrollable.ensureVisible(tester.element(marker), alignment: .28);
+      state.scrollCtrl.handleUserScrollIntent();
+      await frames();
+      final approvals = tester.element(marker).read<ToolApprovalService>();
+      final y = tester.getTopLeft(marker).dy;
+      expect(y, inInclusiveRange(0, 449));
+      final decision = approvals.requestApproval(
+        toolName: 'kelivo',
+        toolCallId: 'approval',
+        conversationId: 'conversation-1',
+        arguments: {
+          'object': 'provider',
+          'action': 'remove',
+          'target': 'Relay',
+          'effects': [
+            'default',
+            'translation',
+            'currentConversation',
+            'delete',
+          ],
+        },
+      );
+      const wheelDelta = 24.0;
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(find.byType(MessageListView)),
+          scrollDelta: const Offset(0, wheelDelta),
+        ),
+      );
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(
+          tester.getTopLeft(marker).dy,
+          closeTo(y - wheelDelta, 1),
+          reason: 'approval opened, frame $i',
+        );
+      }
+      await tester.tap(marker);
+      await frames();
+      final detail = find.text('Saved change 10');
+      expect(detail, findsOneWidget);
+      approvals.deny('approval', conversationId: 'conversation-1');
+      expect((await decision).approved, false);
+      parts[0] = ToolCallPart(
+        jsonEncode({
+          'id': 'approval',
+          'name': 'kelivo',
+          'arguments': {'description': 'Check selected provider'},
+          'content': 'Denied',
+          'metadata': {
+            'appControl': {'status': 'denied'},
+          },
+        }),
+      );
+      state.pushParts(parts.toList());
+      await frames();
+      Navigator.of(tester.element(detail)).pop();
+      await frames();
+      expect(
+        tester.getTopLeft(marker).dy,
+        closeTo(y - wheelDelta, 1),
+        reason: 'closing details after a result arrived',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('a restored timeline follows only its new scroll controller', (
+    tester,
+  ) async {
+    final key = GlobalKey<_ProbeHarnessState>();
+    await tester.pumpWidget(_ProbeHarness(key: key));
+    final state = key.currentState!;
+    // A draft can render with its final conversation ID before the controller
+    // is replaced. Keep the same MessageListView mounted across the swap.
+    state.replaceScrollController();
+    await tester.pump();
+
+    final content = 'Streaming reply.\n\n' * 40;
+    state.pushStreamTick(visibleContent: content, targetContent: content);
+    await tester.pump();
+    final position = state.scrollController.position;
+    expect(position.extentAfter, lessThan(1));
+
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(find.byType(MessageListView)),
+        scrollDelta: const Offset(0, -120),
+      ),
+    );
+    final readingOffset = position.pixels;
+    expect(position.extentAfter, greaterThan(100));
+    await tester.pump();
+    expect(position.pixels, closeTo(readingOffset, 1));
+
+    state.scrollCtrl.forceScrollToBottom(animate: false);
+    // The indexed jump settles the last row and then the bottom padding.
+    for (var frame = 0; frame < 6; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(position.extentAfter, lessThan(1));
+    state.scrollCtrl.scrollToTop(animate: false);
+    state.pushParts([
+      const ToolCallPart('{"id":"t","name":"read_file"}'),
+      TextPart(content),
+    ]);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.scrollController.position, same(position));
+    expect(position.pixels, closeTo(0, 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'replacing the controller mid-drag lets streaming resume on release',
+    (tester) async {
+      final key = GlobalKey<_ProbeHarnessState>();
+      await tester.pumpWidget(_ProbeHarness(key: key));
+      final state = key.currentState!;
+      final content = 'Reading a reply.\n\n' * 40;
+      state.pushStreamTick(visibleContent: content, targetContent: content);
+      await tester.pump();
+
+      final drag = await tester.startGesture(
+        tester.getCenter(find.byType(MessageListView)),
+      );
+      await drag.moveBy(const Offset(0, 40));
+      await tester.pump();
+      await drag.moveBy(const Offset(0, 160));
+      await tester.pump();
+      expect(state.scrollController.position.extentAfter, greaterThan(56));
+
+      state.replaceScrollController();
+      await tester.pump();
+      await drag.up();
+      final updated = '${content}After release.';
+      state.streamingNotifier.updateContent(_streamingId, updated, 15);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is MarkstreamView && widget.source == updated,
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final input in ['touch', 'wheel', 'keyboard']) {
     testWidgets(
       '$input scroll up stays put through idle and more stream output',
@@ -376,9 +566,9 @@ class _ProbeHarness extends StatefulWidget {
 }
 
 class _ProbeHarnessState extends State<_ProbeHarness> {
-  final scrollController = scroll_ctrl.ChatAutoFollowScrollController();
+  late scroll_ctrl.ChatAutoFollowScrollController scrollController;
   final streamingNotifier = StreamingContentNotifier();
-  late final scroll_ctrl.ChatScrollController scrollCtrl;
+  late scroll_ctrl.ChatScrollController scrollCtrl;
   final processingFilesMessageId = ValueNotifier<String?>(null);
   bool generating = true;
 
@@ -402,12 +592,7 @@ class _ProbeHarnessState extends State<_ProbeHarness> {
   @override
   void initState() {
     super.initState();
-    scrollCtrl = scroll_ctrl.ChatScrollController(
-      scrollController: scrollController,
-      onStateChanged: () {},
-      getAutoScrollEnabled: () => true,
-      isGenerating: () => generating,
-    );
+    _initScrollController();
     final historyTail = widget.historyTail;
     if (historyTail == null) {
       streamingNotifier.getNotifier(_streamingId);
@@ -416,6 +601,23 @@ class _ProbeHarnessState extends State<_ProbeHarness> {
       messages[messages.length - 1] = historyTail;
       scrollCtrl.positionAtBottomOnOpen();
     }
+  }
+
+  void _initScrollController() {
+    scrollController = scroll_ctrl.ChatAutoFollowScrollController();
+    scrollCtrl = scroll_ctrl.ChatScrollController(
+      scrollController: scrollController,
+      onStateChanged: () {},
+      getAutoScrollEnabled: () => true,
+      isGenerating: () => generating,
+    );
+  }
+
+  void replaceScrollController() {
+    final previous = scrollController;
+    scrollCtrl.dispose();
+    setState(_initScrollController);
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
   }
 
   void pushStreamTick({

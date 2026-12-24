@@ -23,6 +23,7 @@ void main() {
       containsAll(const ['create_memory', 'edit_memory', 'delete_memory']),
     );
     expect(LocalToolNames.all, [
+      LocalToolNames.generateImage,
       LocalToolNames.timeInfo,
       LocalToolNames.clipboard,
       LocalToolNames.textToSpeech,
@@ -31,8 +32,11 @@ void main() {
       LocalToolNames.screenTime,
       LocalToolNames.calendarQuery,
       LocalToolNames.calendarCreate,
+      LocalToolNames.calendarUpdate,
+      LocalToolNames.calendarDelete,
       LocalToolNames.currentLocation,
       LocalToolNames.phoneControl,
+      LocalToolNames.appControl,
       LocalToolNames.browser,
       LocalToolNames.weather,
       LocalToolNames.healthSummary,

@@ -16,6 +16,9 @@ import '../../../shared/widgets/scroll_layout_anchor.dart';
 /// position update. This eliminates the 1-frame flicker that post-frame
 /// `jumpTo(max)` cannot avoid.
 class ChatAutoFollowScrollController extends ScrollController {
+  ({int request, double pixels})? _reattach;
+  bool get isRestoringReadingPosition => _reattach != null;
+
   /// Callback checked during layout to decide whether to auto-follow bottom.
   bool Function() shouldAutoFollow = () => false;
 
@@ -106,6 +109,16 @@ class ChatAutoFollowScrollController extends ScrollController {
   }
 
   @override
+  void attach(ScrollPosition position) {
+    // Flutter can reuse the position when draft restoration replaces a
+    // controller with another of the same type. Follow the current owner.
+    if (position is _AutoFollowScrollPosition) {
+      position.controller = this;
+    }
+    super.attach(position);
+  }
+
+  @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,
     ScrollContext context,
@@ -115,6 +128,7 @@ class ChatAutoFollowScrollController extends ScrollController {
       physics: physics,
       context: context,
       oldPosition: oldPosition,
+      initialPixels: _reattach?.pixels ?? initialScrollOffset,
       controller: this,
     );
   }
@@ -126,10 +140,11 @@ class _AutoFollowScrollPosition extends ScrollPositionWithSingleContext
     required super.physics,
     required super.context,
     super.oldPosition,
+    required super.initialPixels,
     required this.controller,
   });
 
-  final ChatAutoFollowScrollController controller;
+  ChatAutoFollowScrollController controller;
 
   bool get _bottomRequestActive =>
       controller._positionAtBottomDuringLayout &&
@@ -191,6 +206,14 @@ class _AutoFollowScrollPosition extends ScrollPositionWithSingleContext
       minScrollExtent,
       maxScrollExtent,
     );
+    // Measured rows can be taller than the new list's estimates. Clamp the
+    // reattach seed during layout so the first paint has visible children.
+    if (controller.isRestoringReadingPosition &&
+        userScrollDirection == ScrollDirection.idle &&
+        outOfRange) {
+      correctPixels(pixels.clamp(this.minScrollExtent, this.maxScrollExtent));
+      return false;
+    }
     // Also guard on userScrollDirection here in the layout phase, because it
     // updates immediately via the scroll activity — earlier than the scroll-
     // controller listener that sets _isUserScrolling.  Without this check,
@@ -526,6 +549,44 @@ class ChatScrollController {
   void positionAtBottomOnOpen() =>
       _positionAtBottom(settleContent: !(isGenerating?.call() ?? false));
 
+  /// Restore a temporarily unmounted timeline. For a history bookmark,
+  /// [align] returns false if it first had to reveal an unmeasured row.
+  Future<void> resumeReadingPosition({
+    double? initialPixels,
+    bool Function(ScrollPosition)? align,
+  }) async {
+    if (align == null) {
+      positionAtBottomOnOpen();
+    } else {
+      beginSourceNavigation();
+    }
+    final controller = _scrollController;
+    if (initialPixels == null ||
+        controller is! ChatAutoFollowScrollController) {
+      return;
+    }
+    final request = _indexedNavigationRequest;
+    controller._reattach = (request: request, pixels: initialPixels);
+    try {
+      for (var pass = 0; pass < 2; pass++) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (request != _indexedNavigationRequest ||
+            !controller.isRestoringReadingPosition) {
+          return;
+        }
+        final position = controller.positions.singleOrNull;
+        if (position == null ||
+            align == null ||
+            position.userScrollDirection != ScrollDirection.idle ||
+            align(position)) {
+          return;
+        }
+      }
+    } finally {
+      if (controller._reattach?.request == request) controller._reattach = null;
+    }
+  }
+
   void _positionAtBottom({bool settleContent = false}) {
     _cancelProgrammaticNavigation(stopDrivenScroll: true);
     _lastJumpUserMessageId = null;
@@ -546,9 +607,10 @@ class ChatScrollController {
     });
   }
 
-  void _releaseOpeningBottom() {
+  void _releaseOpeningPosition() {
     final controller = _scrollController;
     if (controller is ChatAutoFollowScrollController) {
+      controller._reattach = null;
       controller._releaseOpeningBottom();
     }
   }
@@ -711,7 +773,7 @@ class ChatScrollController {
   /// Used for user-triggered "go to bottom" and as fallback for streaming
   /// auto-scroll when the custom [ScrollPosition] is not available.
   void _scheduleExplicitScrollToBottom({bool animate = true}) {
-    _releaseOpeningBottom();
+    _releaseOpeningPosition();
     final request = ++_bottomScrollRequest;
     _scheduledBottomScrollRequest = request;
     _explicitBottomAnimationInProgress =
@@ -1020,17 +1082,17 @@ class ChatScrollController {
   ///
   /// Direct index positioning: distant targets do not build or animate
   /// through every intermediate message.
-  Future<void> scrollToMessageId({
+  Future<bool> scrollToMessageId({
     required String targetId,
     required int targetIndex,
     bool Function()? isCurrent,
   }) async {
     try {
       if (!_scrollController.hasClients || !_messageListController.isAttached) {
-        return;
+        return false;
       }
-      if (targetIndex < 0) return;
-      if (targetIndex >= _messageListController.numberOfItems) return;
+      if (targetIndex < 0) return false;
+      if (targetIndex >= _messageListController.numberOfItems) return false;
       _cancelProgrammaticNavigation(stopDrivenScroll: true);
       final request = ++_indexedNavigationRequest;
       _messageListController.jumpToItem(
@@ -1046,14 +1108,17 @@ class ChatScrollController {
             !_scrollController.hasClients ||
             !_messageListController.isAttached ||
             targetIndex >= _messageListController.numberOfItems) {
-          return;
+          return false;
         }
         _correctMessageReveal(targetIndex, 0);
         final estimated = _messageListController.extentForIndex(targetIndex).$2;
         if (!estimated && pass > 0) break;
       }
       _lastJumpUserMessageId = targetId;
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   void beginSourceNavigation() {
@@ -1245,7 +1310,7 @@ class ChatScrollController {
   }
 
   void _cancelProgrammaticNavigation({bool stopDrivenScroll = false}) {
-    _releaseOpeningBottom();
+    _releaseOpeningPosition();
     _releaseBottomHold();
     _bottomScrollRequest++;
     _deferredBottomRequest++;
@@ -1285,7 +1350,7 @@ class ChatScrollController {
 
   /// Dispose of resources.
   void dispose() {
-    _releaseOpeningBottom();
+    _releaseOpeningPosition();
     _scrollController.removeListener(_onScrollControllerChanged);
     _navButtonsHideTimer?.cancel();
     _bottomHoldTimer?.cancel();

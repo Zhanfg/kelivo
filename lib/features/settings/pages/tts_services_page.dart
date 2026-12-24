@@ -14,6 +14,7 @@ import '../../../core/services/haptics.dart';
 import 'tts_settings_page.dart';
 import '../widgets/asr_services_section.dart';
 import '../widgets/voice_service_widgets.dart';
+import '../widgets/volcengine_tts_fields.dart';
 import '../widgets/mimo_reference_audio_picker.dart';
 import '../../../theme/app_font_weights.dart';
 import 'package:Kelivo/theme/app_semantic_colors.dart';
@@ -622,7 +623,7 @@ class _NetworkTtsRowMobile extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final displayName = service.name.trim().isEmpty
-        ? networkTtsKindDisplayName(service.kind)
+        ? AppLocalizations.of(context)!.ttsProviderName(service.kind)
         : service.name.trim();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -650,7 +651,12 @@ class _NetworkTtsRowMobile extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      _AvatarBrandBadge(name: displayName, overlay: overlay),
+                      _AvatarBrandBadge(
+                        name: service is VolcengineTtsOptions
+                            ? 'Doubao'
+                            : displayName,
+                        overlay: overlay,
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
@@ -896,7 +902,7 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
   void initState() {
     super.initState();
     final initial = widget.initial;
-    _kind = initial?.kind ?? NetworkTtsKind.openai;
+    _kind = initial?.kind ?? NetworkTtsKind.openaiRealtime;
     _nameCtl = TextEditingController(text: initial?.name ?? '');
     _apiKeyCtl = TextEditingController(text: _apiKeyOf(initial));
     _baseCtl = TextEditingController(text: _baseUrlOf(initial));
@@ -974,7 +980,9 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
       text: initial is QwenAudioTtsOptions ? initial.region : 'cn-beijing',
     );
     _instructionCtl = TextEditingController(
-      text: initial is MimoTtsOptions
+      text: initial is OpenAiRealtimeTtsOptions
+          ? initial.instruction
+          : initial is MimoTtsOptions
           ? initial.instruction
           : initial is StepTtsOptions
           ? initial.instruction
@@ -1103,25 +1111,35 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
                         _TtsEditorTextField(
                           label: l10n.ttsServicesFieldNameLabel,
                           controller: _nameCtl,
-                          hint: networkTtsKindDisplayName(_kind),
+                          hint: l10n.ttsProviderName(_kind),
                         ),
                         _TtsEditorTextField(
-                          label: l10n.ttsServicesFieldApiKeyLabel,
+                          label: _kind == NetworkTtsKind.volcengine
+                              ? l10n.ttsServicesVolcengineApiKeyLabel
+                              : l10n.ttsServicesFieldApiKeyLabel,
                           controller: _apiKeyCtl,
+                          hint: _kind == NetworkTtsKind.volcengine
+                              ? l10n.ttsServicesVolcengineApiKeyHint
+                              : null,
                           obscure: true,
                         ),
                         _TtsEditorTextField(
                           label: _kind == NetworkTtsKind.qwenAudio
                               ? l10n.ttsServicesFieldWorkspaceIdLabel
+                              : _kind == NetworkTtsKind.openaiRealtime
+                              ? l10n.asrServicesEndpointLabel
                               : l10n.ttsServicesFieldBaseUrlLabel,
                           controller: _baseCtl,
                           hint: _kind == NetworkTtsKind.qwenAudio
                               ? null
                               : _kind == NetworkTtsKind.azure
                               ? 'https://<region>.tts.speech.microsoft.com'
+                              : _kind == NetworkTtsKind.volcengine
+                              ? VolcengineTtsModel.byId(_modelCtl.text)!.baseUrl
                               : _defaultBaseUrl(_kind),
                         ),
-                        if (_kind != NetworkTtsKind.deepseek &&
+                        if (_kind != NetworkTtsKind.volcengine &&
+                            _kind != NetworkTtsKind.deepseek &&
                             _kind != NetworkTtsKind.xai &&
                             _kind != NetworkTtsKind.azure)
                           _TtsEditorTextField(
@@ -1132,7 +1150,19 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
                                 ? (_) => setState(() {})
                                 : null,
                           ),
-                        if (_kind == NetworkTtsKind.deepseek)
+                        if (_kind == NetworkTtsKind.volcengine)
+                          VolcengineTtsFields(
+                            desktop: false,
+                            model: _modelCtl,
+                            baseUrl: _baseCtl,
+                            voiceId: _voiceCtl,
+                            onChanged: () => setState(() {}),
+                            customVoiceField: _TtsEditorTextField(
+                              label: l10n.ttsServicesFieldVoiceIdLabel,
+                              controller: _voiceCtl,
+                            ),
+                          )
+                        else if (_kind == NetworkTtsKind.deepseek)
                           _TtsEditorSelectField(
                             label: l10n.ttsServicesFieldVoiceLabel,
                             value: _voiceCtl.text,
@@ -1162,6 +1192,13 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
                               ),
                             ),
                           ),
+                        if (_kind == NetworkTtsKind.openaiRealtime) ...[
+                          _TtsEditorTextField(
+                            label: l10n.ttsServicesFieldInstructionLabel,
+                            controller: _instructionCtl,
+                            maxLines: 3,
+                          ),
+                        ],
                         if (_kind == NetworkTtsKind.minimax) ...[
                           _TtsEditorSelectField(
                             label: l10n.ttsServicesFieldEmotionLabel,
@@ -1439,6 +1476,30 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
       );
       return;
     }
+    if (_kind == NetworkTtsKind.volcengine) {
+      final error = VolcengineTtsFields.validationError(
+        l10n,
+        model: _modelCtl.text,
+        baseUrl: _baseCtl.text,
+        voiceId: _voiceCtl.text,
+      );
+      if (error != null) {
+        showAppSnackBar(context, message: error, type: NotificationType.error);
+        return;
+      }
+    }
+    final realtimeEndpoint = _baseCtl.text.trim().isEmpty
+        ? _defaultBaseUrl(_kind)
+        : _baseCtl.text.trim();
+    if (_kind == NetworkTtsKind.openaiRealtime &&
+        !isValidOpenAiRealtimeTtsEndpoint(realtimeEndpoint)) {
+      showAppSnackBar(
+        context,
+        message: l10n.asrServicesWebSocketEndpointInvalid,
+        type: NotificationType.error,
+      );
+      return;
+    }
     if ((_kind == NetworkTtsKind.fishAudio || _isMimoVoiceClone) &&
         _voiceCtl.text.trim().isEmpty) {
       showAppSnackBar(
@@ -1492,6 +1553,10 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
 
   void _changeKind(NetworkTtsKind kind) {
     if (_kind == kind) return;
+    if (_kind == NetworkTtsKind.volcengine ||
+        kind == NetworkTtsKind.volcengine) {
+      _apiKeyCtl.clear();
+    }
     setState(() => _kind = kind);
     _baseCtl.text = kind == NetworkTtsKind.qwenAudio
         ? ''
@@ -1531,7 +1596,7 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
   TtsServiceOptions _buildOptions() {
     final initial = widget.initial;
     final name = _nameCtl.text.trim().isEmpty
-        ? networkTtsKindDisplayName(_kind)
+        ? AppLocalizations.of(context)!.ttsProviderName(_kind)
         : _nameCtl.text.trim();
     final apiKey = _apiKeyCtl.text.trim();
     final base = _baseCtl.text.trim().isEmpty
@@ -1543,6 +1608,17 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
     final rawVoice = _voiceCtl.text.trim();
     final voice = rawVoice.isEmpty ? _defaultVoice(_kind) : rawVoice;
     switch (_kind) {
+      case NetworkTtsKind.openaiRealtime:
+        return OpenAiRealtimeTtsOptions(
+          id: initial?.id,
+          enabled: true,
+          name: name,
+          apiKey: apiKey,
+          websocketUrl: base,
+          model: model,
+          voice: voice,
+          instruction: _instructionCtl.text.trim(),
+        );
       case NetworkTtsKind.openai:
         return OpenAiTtsOptions(
           id: initial?.id,
@@ -1561,6 +1637,16 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
           apiKey: apiKey,
           baseUrl: base,
           voiceId: voice,
+        );
+      case NetworkTtsKind.volcengine:
+        return VolcengineTtsOptions(
+          id: initial?.id,
+          enabled: initial?.enabled ?? true,
+          name: name,
+          apiKey: apiKey,
+          baseUrl: _baseCtl.text,
+          model: VolcengineTtsModel.byId(model)!,
+          voiceId: rawVoice,
         );
       case NetworkTtsKind.gemini:
         return GeminiTtsOptions(
@@ -1789,7 +1875,7 @@ class _ProviderKindChip extends StatelessWidget {
             border: Border.all(color: border, width: 0.8),
           ),
           child: Text(
-            networkTtsKindDisplayName(kind),
+            AppLocalizations.of(context)!.ttsProviderName(kind),
             style: TextStyle(
               fontSize: 14,
               fontWeight: AppFontWeights.semibold,
@@ -2249,8 +2335,10 @@ Widget _sheetDivider(BuildContext context) {
 }
 
 String _apiKeyOf(TtsServiceOptions? option) {
+  if (option is OpenAiRealtimeTtsOptions) return option.apiKey;
   if (option is OpenAiTtsOptions) return option.apiKey;
   if (option is DeepSeekTtsOptions) return option.apiKey;
+  if (option is VolcengineTtsOptions) return option.apiKey;
   if (option is GeminiTtsOptions) return option.apiKey;
   if (option is AzureTtsOptions) return option.apiKey;
   if (option is MiniMaxTtsOptions) return option.apiKey;
@@ -2266,8 +2354,10 @@ String _apiKeyOf(TtsServiceOptions? option) {
 }
 
 String _baseUrlOf(TtsServiceOptions? option) {
+  if (option is OpenAiRealtimeTtsOptions) return option.websocketUrl;
   if (option is OpenAiTtsOptions) return option.baseUrl;
   if (option is DeepSeekTtsOptions) return option.baseUrl;
+  if (option is VolcengineTtsOptions) return option.baseUrl;
   if (option is GeminiTtsOptions) return option.baseUrl;
   if (option is AzureTtsOptions) return option.baseUrl;
   if (option is MiniMaxTtsOptions) return option.baseUrl;
@@ -2283,7 +2373,9 @@ String _baseUrlOf(TtsServiceOptions? option) {
 }
 
 String _modelOf(TtsServiceOptions? option) {
+  if (option is OpenAiRealtimeTtsOptions) return option.model;
   if (option is OpenAiTtsOptions) return option.model;
+  if (option is VolcengineTtsOptions) return option.model.id;
   if (option is GeminiTtsOptions) return option.model;
   if (option is MiniMaxTtsOptions) return option.model;
   if (option is QwenTtsOptions) return option.model;
@@ -2297,8 +2389,10 @@ String _modelOf(TtsServiceOptions? option) {
 }
 
 String _voiceOf(TtsServiceOptions? option) {
+  if (option is OpenAiRealtimeTtsOptions) return option.voice;
   if (option is OpenAiTtsOptions) return option.voice;
   if (option is DeepSeekTtsOptions) return option.voiceId;
+  if (option is VolcengineTtsOptions) return option.voiceId;
   if (option is GeminiTtsOptions) return option.voiceName;
   if (option is AzureTtsOptions) return option.voice;
   if (option is MiniMaxTtsOptions) return option.voiceId;
@@ -2315,12 +2409,16 @@ String _voiceOf(TtsServiceOptions? option) {
 
 String _defaultBaseUrl(NetworkTtsKind k) {
   switch (k) {
+    case NetworkTtsKind.openaiRealtime:
+      return OpenAiRealtimeTtsOptions.defaultWebsocketUrl;
     case NetworkTtsKind.openai:
-      return 'https://api.openai.com/v1';
+      return OpenAiTtsOptions.defaultBaseUrl;
     case NetworkTtsKind.deepseek:
       return DeepSeekTtsOptions.defaultBaseUrl;
+    case NetworkTtsKind.volcengine:
+      return VolcengineTtsModel.v3.baseUrl;
     case NetworkTtsKind.gemini:
-      return 'https://generativelanguage.googleapis.com/v1beta';
+      return GeminiTtsOptions.defaultBaseUrl;
     case NetworkTtsKind.azure:
       return '';
     case NetworkTtsKind.minimax:
@@ -2346,10 +2444,14 @@ String _defaultBaseUrl(NetworkTtsKind k) {
 
 String _defaultModel(NetworkTtsKind k) {
   switch (k) {
+    case NetworkTtsKind.openaiRealtime:
+      return OpenAiRealtimeTtsOptions.defaultModel;
     case NetworkTtsKind.openai:
-      return 'gpt-4o-mini-tts';
+      return OpenAiTtsOptions.defaultModel;
     case NetworkTtsKind.gemini:
-      return 'gemini-3.1-flash-tts-preview';
+      return GeminiTtsOptions.defaultModel;
+    case NetworkTtsKind.volcengine:
+      return VolcengineTtsModel.v3.id;
     case NetworkTtsKind.deepseek:
     case NetworkTtsKind.azure:
       return '';
@@ -2376,10 +2478,14 @@ String _defaultModel(NetworkTtsKind k) {
 
 String _defaultVoice(NetworkTtsKind k) {
   switch (k) {
+    case NetworkTtsKind.openaiRealtime:
+      return OpenAiRealtimeTtsOptions.defaultVoice;
     case NetworkTtsKind.openai:
       return 'alloy';
     case NetworkTtsKind.deepseek:
       return DeepSeekTtsOptions.defaultVoiceId;
+    case NetworkTtsKind.volcengine:
+      return VolcengineTtsModel.v3.defaultVoiceId;
     case NetworkTtsKind.gemini:
       return 'Kore';
     case NetworkTtsKind.azure:
@@ -2408,6 +2514,7 @@ String _defaultVoice(NetworkTtsKind k) {
 String _voiceLabelFor(NetworkTtsKind k, AppLocalizations l10n) {
   switch (k) {
     case NetworkTtsKind.deepseek:
+    case NetworkTtsKind.openaiRealtime:
     case NetworkTtsKind.openai:
       return l10n.ttsServicesFieldVoiceLabel;
     case NetworkTtsKind.gemini:
@@ -2420,6 +2527,7 @@ String _voiceLabelFor(NetworkTtsKind k, AppLocalizations l10n) {
       return l10n.ttsServicesFieldVoiceLabel;
     case NetworkTtsKind.groq:
       return l10n.ttsServicesFieldVoiceLabel;
+    case NetworkTtsKind.volcengine:
     case NetworkTtsKind.xai:
       return l10n.ttsServicesFieldVoiceIdLabel;
     case NetworkTtsKind.elevenlabs:

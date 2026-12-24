@@ -1,3 +1,4 @@
+import '../../../app_control/transcript.dart';
 import '../../request_history_context.dart';
 import '../../request_image_context.dart';
 import 'dart:convert';
@@ -10,6 +11,7 @@ import '../../chat_api_helpers.dart';
 import '../../native_input_attachments.dart';
 import '../../tool_result_content.dart';
 import 'claude_container.dart';
+import 'kimi_search.dart';
 
 /// Provider artifact kind under which a Claude turn's responses are stored
 /// against the assistant message that made them: every response the API
@@ -26,7 +28,10 @@ import 'claude_container.dart';
 const String claudeTurnArtifactKind = 'claude_turn';
 
 String encodeClaudeTurn(List<List<Map<String, dynamic>>> responses) =>
-    jsonEncode(responses);
+    jsonEncode([
+      for (final response in responses)
+        response.map(AppControlTranscript.block).toList(),
+    ]);
 
 /// Append this request's cumulative responses to the message's pre-request
 /// snapshot. Repeated artifact writes must not append to the previous upsert.
@@ -151,8 +156,10 @@ Set<String> toolResultIdsInBlocks(Iterable<Map> blocks) {
 /// them rather than sent again.
 class ClaudeHistory {
   ClaudeHistory({
+    this.kimiCode = false,
     required this.replayServerToolBlocks,
     required this.skipRedactedThinkingBlocks,
+    required this.requiresThinkingSignature,
     required this.reasoningReplay,
     required this.nativeInputs,
     this.skipImageParsing = false,
@@ -165,7 +172,9 @@ class ClaudeHistory {
   /// everywhere else its blocks are dropped and the call replays as the
   /// synthesised client pair, exactly as it did before these tools existed.
   final bool replayServerToolBlocks;
+  final bool kimiCode;
   final bool skipRedactedThinkingBlocks;
+  final bool requiresThinkingSignature;
   final ReasoningReplayPolicy reasoningReplay;
   final bool skipImageParsing;
   final bool canImageInput;
@@ -202,22 +211,28 @@ class ClaudeHistory {
   }) {
     return [
       for (final block in blocks)
-        if (_keepBlock((block['type'] ?? '').toString()) &&
-            !(block['type'] == 'text' && block['text'] == ''))
-          if (replayThinking ||
-              (block['type'] != 'thinking' &&
-                  block['type'] != 'redacted_thinking'))
-            block.map((key, value) => MapEntry(key.toString(), value)),
+        if (_keepBlock(block, replayThinking))
+          block.map((key, value) => MapEntry(key.toString(), value)),
     ];
   }
 
-  bool _keepBlock(String type) {
-    if (skipRedactedThinkingBlocks && type == 'redacted_thinking') return false;
-    if (!replayServerToolBlocks &&
-        (type == 'server_tool_use' || type.endsWith('_tool_result'))) {
-      return false;
+  bool _keepBlock(Map block, bool replayThinking) {
+    final type = (block['type'] ?? '').toString();
+    switch (type) {
+      case 'text':
+        return block['text'] != '';
+      case 'thinking':
+        // A truncated block can reach storage before its signature arrives.
+        final signature = block['signature'];
+        return replayThinking &&
+            (!requiresThinkingSignature ||
+                signature is String && signature.trim().isNotEmpty);
+      case 'redacted_thinking':
+        return replayThinking && !skipRedactedThinkingBlocks;
+      default:
+        return replayServerToolBlocks ||
+            (type != 'server_tool_use' && !type.endsWith('_tool_result'));
     }
-    return true;
   }
 
   /// [messages] with the system prompt already taken out.
@@ -516,8 +531,12 @@ class ClaudeHistory {
     };
     final resolved = toolResultIdsInBlocks(recorded.expand((blocks) => blocks));
     final declared = <String>{};
+    final skipped = kimiCode ? <String>{} : const <String>{};
     final responses = <List<Map<String, dynamic>>>[];
     for (final raw in recorded) {
+      // Keep recordedText intact for foldTurnText so the original message
+      // cannot append the removed preamble again.
+      if (kimiCode) cleanKimiSearchHistory(raw, cards, skipped);
       // A `server_tool_use` whose result never arrived — the stream stopped
       // between the two — would replay as a call with no output.
       final blocks = sanitize(raw, replayThinking: replayThinking)
@@ -555,7 +574,7 @@ class ClaudeHistory {
                 if (block['type'] == 'server_tool_use')
                   (block['id'] ?? '').toString(),
             }
-          : const <String>{},
+          : skipped,
     );
   }
 

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:Kelivo/core/models/mobile_background_settings.dart';
 import 'package:Kelivo/core/services/mobile_background.dart';
 import 'package:Kelivo/core/services/notification_service.dart';
+import 'package:Kelivo/core/services/workspace/tool_run_registry.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -137,6 +138,149 @@ void main() {
     conversationId: conversationId ?? 'chat-$id',
     title: 'Private $id',
     cancel: cancel ?? () async {},
+  );
+
+  testWidgets(
+    'only foreground iOS chats and their tools report continued progress',
+    (tester) async {
+      coordinator.dispose();
+      coordinator = MobileBackgroundCoordinator(
+        platform: TargetPlatform.iOS,
+        channel: channel,
+      );
+      await coordinator.configure(
+        const MobileBackgroundSettings(
+          continuedProcessingEnabled: true,
+          privacyMode: true,
+        ),
+        l10n,
+      );
+      coordinator.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      Future<void> run(
+        String id, {
+        String chat = 'chat',
+        bool scheduled = false,
+        bool child = false,
+        String? source,
+      }) => coordinator.start(
+        id: id,
+        conversationId: chat,
+        title: 'Sensitive title',
+        scheduled: scheduled,
+        keepAliveOnly: child,
+        continuedFrom: source,
+        cancel: () async {},
+      );
+      await run('manual');
+      await run('scheduled', scheduled: true);
+      await run('media', chat: '', child: true);
+      coordinator.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await run('background');
+      await run('child', child: true, source: 'manual');
+      await run('unrelated', chat: 'another', child: true);
+      coordinator.update(
+        'manual',
+        phase: BackgroundTaskPhase.tool,
+        toolName: 'shell',
+        tokens: 500,
+      );
+      await coordinator.flush();
+      final tasks = snapshots().last['tasks'] as List;
+      expect(
+        {
+          for (final task in tasks)
+            if (task['continuedProgress'] != null)
+              task['id']: task['continuedProgress'],
+        },
+        {'manual': 1, 'child': 0},
+      );
+      expect(tasks.first['tokens'], 0);
+      expect(tasks.first['title'], l10n.backgroundTaskTitle);
+      expect(tasks.first['detail'], l10n.backgroundWorking);
+      final registry = ToolRunRegistry();
+      addTearDown(registry.dispose);
+      expect(
+        coordinator.watchShell(registry, 'chat', 'scheduled', 'scheduled'),
+        isNull,
+      );
+      final detach = coordinator.watchShell(registry, 'chat', 'call', 'manual');
+      registry.start('call', 'shell', conversationId: 'another');
+      final shell = registry.start('call', 'shell', conversationId: 'chat');
+      shell.appendStdout(Uint8List.fromList([65]));
+      await tester.pump(ToolRun.notifyInterval);
+      await coordinator.flush();
+      expect(snapshots().last['tasks'].first['continuedProgress'], 2);
+      await coordinator.configure(const MobileBackgroundSettings(), l10n);
+      final disabled = snapshots().last['tasks'] as List;
+      expect(disabled.any((t) => t['continuedProgress'] != null), isFalse);
+      final disabledCount = snapshots().length;
+      shell.appendStderr(Uint8List.fromList([66]));
+      await tester.pump(ToolRun.notifyInterval);
+      await coordinator.flush();
+      expect(snapshots().length, disabledCount);
+      detach!();
+      shell.complete(status: ToolRunStatus.succeeded);
+
+      await coordinator.configure(
+        const MobileBackgroundSettings(continuedProcessingEnabled: true),
+        l10n,
+      );
+      var stopped = false;
+      final release = coordinator.continueBatch('manual', 'batch', () async {
+        stopped = true;
+      });
+      await coordinator.finish('manual', BackgroundTaskOutcome.completed);
+      await coordinator.finish('child', BackgroundTaskOutcome.completed);
+      expect(snapshots().last['continuedBatches'], ['batch']);
+      await run('report', source: 'batch');
+      expect(snapshots().last['tasks'].last['continuedProgress'], 0);
+      final response = Completer<void>();
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            channel.name,
+            const StandardMethodCodec().encodeMethodCall(
+              const MethodCall('interrupted', {
+                'ids': ['batch'],
+                'reason': 'continued_processing_interrupted',
+              }),
+            ),
+            (_) => response.complete(),
+          );
+      await response.future;
+      expect(stopped, isTrue);
+      expect(coordinator.wasInterrupted('report'), isTrue);
+      release!();
+      await coordinator.flush();
+      expect(snapshots().last.containsKey('continuedBatches'), isFalse);
+    },
+  );
+
+  test(
+    'keep-alive tasks participate in sync without completion alerts',
+    () async {
+      await coordinator.configure(
+        const MobileBackgroundSettings(notificationsEnabled: true),
+        l10n,
+      );
+      await coordinator.start(
+        id: 'creation-video',
+        conversationId: '',
+        title: 'Video',
+        keepAliveOnly: true,
+        cancel: () async {},
+      );
+      expect(
+        (snapshots().last['tasks'] as List).single['id'],
+        'creation-video',
+      );
+      await coordinator.finish(
+        'creation-video',
+        BackgroundTaskOutcome.completed,
+      );
+      expect(snapshots().last['tasks'], isEmpty);
+      expect(snapshots().last['terminal'], isNull);
+      expect(notifications, isEmpty);
+    },
   );
 
   test(
@@ -300,6 +444,66 @@ void main() {
       await start('d');
       await coordinator.finish('d', BackgroundTaskOutcome.cancelled);
       expect(notifications.map((n) => n['id']), ['other', 'visible']);
+    },
+  );
+
+  test(
+    'desktop subagent notifications follow chat visibility, opt-in and privacy',
+    () async {
+      final binding = TestWidgetsFlutterBinding.instance;
+      const enabled = MobileBackgroundSettings(notificationsEnabled: true);
+      for (final platform in [
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      ]) {
+        final desktop = MobileBackgroundCoordinator(
+          platform: platform,
+          notificationSender: ({required conversationId, title, body}) async {
+            notifications.add({
+              'id': conversationId,
+              'title': title,
+              'body': body,
+            });
+          },
+        )..visibleConversation = () => 'root';
+        Future<void> notify(String id, MobileBackgroundSettings settings) =>
+            desktop.notifyDesktopSubagentReport(
+              conversationId: id,
+              title: 'Parent title',
+              settings: settings,
+              l10n: l10n,
+            );
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await notify('other', const MobileBackgroundSettings());
+        await notify('root', enabled);
+        expect(notifications, isEmpty);
+        await notify('other', enabled);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await notify('root', enabled.copyWith(privacyMode: true));
+        expect(notifications, [
+          {
+            'id': 'other',
+            'title': 'Parent title',
+            'body': l10n.subagentReportReady,
+          },
+          {
+            'id': 'root',
+            'title': l10n.backgroundTaskTitle,
+            'body': l10n.subagentReportReady,
+          },
+        ]);
+        notifications.clear();
+        desktop.dispose();
+      }
+      await coordinator.notifyDesktopSubagentReport(
+        conversationId: 'other',
+        title: 'Mobile',
+        settings: enabled,
+        l10n: l10n,
+      );
+      expect(notifications, isEmpty);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     },
   );
 

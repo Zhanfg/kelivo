@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:Kelivo/core/database/business_data.dart';
 import 'package:Kelivo/core/database/business_settings_merger.dart';
+import 'package:Kelivo/core/database/business_settings_router.dart';
 
 void main() {
   test('snapshot merge preserves unrelated local row identities', () {
@@ -474,6 +475,86 @@ void main() {
     expect(merged['pinned_models_v1'], <String>['provider/model']);
   });
 
+  test(
+    'merges World Book groups and keeps local assignments on ID conflicts',
+    () {
+      final existing = {
+        'world_books_v1': jsonEncode([
+          {'id': 'local-book'},
+          {'id': 'ungrouped-book'},
+        ]),
+        'world_books_grouping_v1': jsonEncode({
+          'names': {'local-group': 'Timeline'},
+          'memberships': {'local-book': 'local-group'},
+        }),
+      };
+      final incoming = {
+        'world_books_v1': jsonEncode([
+          {'id': 'local-book'},
+          {'id': 'ungrouped-book'},
+          {'id': 'imported-book'},
+          {'id': 'imported-again'},
+        ]),
+        'world_books_grouping_v1': jsonEncode({
+          'names': {
+            'local-group': 'Previous name',
+            'imported-group': 'timeline',
+            'second-group': 'TIMELINE',
+          },
+          'memberships': {
+            'local-book': 'imported-group',
+            'ungrouped-book': 'imported-group',
+            'imported-book': 'imported-group',
+            'imported-again': 'local-group',
+            'deleted-book': 'second-group',
+          },
+        }),
+      };
+
+      final merged = BusinessSettingsMerger.merge(existing, incoming);
+      expect(jsonDecode(merged['world_books_grouping_v1']! as String), {
+        'names': {
+          'local-group': 'Timeline',
+          'imported-group': 'timeline (2)',
+          'second-group': 'TIMELINE (3)',
+        },
+        'memberships': {
+          'local-book': 'local-group',
+          'imported-book': 'imported-group',
+          'imported-again': 'local-group',
+        },
+      });
+    },
+  );
+
+  test(
+    'model selector merge keeps local folds and imports new provider folds',
+    () {
+      const key = BusinessKeyRegistry.modelSelectorCollapsedGroupsKey;
+      String providers(List<String> ids) => jsonEncode({
+        for (final id in ids) id: {'id': id},
+      });
+      final local = {
+        'provider_configs_v1': providers(['local', 'shared']),
+        key: ['local', 'stale'],
+      };
+      final incoming = {
+        'provider_configs_v1': providers(['shared', 'new', 'stale']),
+        key: ['shared', 'new', '', 'unknown'],
+      };
+      expect(BusinessSettingsMerger.merge(local, incoming)[key], [
+        'local',
+        'new',
+      ]);
+      local.remove(key);
+      expect(BusinessSettingsMerger.merge(local, incoming)[key], [
+        'shared',
+        'new',
+        '',
+      ]);
+    },
+  );
+
   test('merge keeps local list entities and adds imported rows', () {
     final entityKeys = <String, String>{
       'world_books_v1': 'world-book',
@@ -548,12 +629,14 @@ void main() {
       {
         'flutter_log_enabled_v1': true,
         'display_chat_font_scale_v1': 1.4,
+        'display_code_font_size_v1': 13.6,
         'pinned_chat_ids': <String>['chat'],
       },
     );
 
     expect(merged, isNot(contains('flutter_log_enabled_v1')));
     expect(merged, isNot(contains('display_chat_font_scale_v1')));
+    expect(merged, isNot(contains('display_code_font_size_v1')));
     expect(merged, isNot(contains('pinned_chat_ids')));
     expect(merged['theme_mode_v1'], 'light');
   });

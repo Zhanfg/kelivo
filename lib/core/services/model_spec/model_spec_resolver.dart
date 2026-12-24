@@ -3,6 +3,13 @@ import 'package:flutter/foundation.dart';
 import '../../models/model_spec.dart';
 import '../../models/provider_oauth.dart';
 import '../../providers/settings_provider.dart';
+import '../media/fal_model_catalog.dart';
+import '../media/gemini_media_models.dart';
+import '../media/ark_media_models.dart';
+import '../media/replicate_models.dart';
+import '../media/tokendance_media_protocol.dart';
+import '../media/openrouter_media_catalog.dart';
+import '../../models/media_creation.dart' show MediaMode;
 import '../model_catalog/catalog_entry.dart';
 import '../model_catalog/model_catalog_service.dart';
 import 'model_defaults_guesser.dart';
@@ -10,7 +17,50 @@ import 'model_list_metadata_cache.dart';
 import 'ollama_model_service.dart';
 import 'vendor_defaults.dart';
 
-enum SpecSource { override, catalog, guess, vendor, fallback }
+/// Responses media support depends on both the upstream model and the
+/// connection. In particular, Codex accepts audio but rejects video_read.
+enum ResponsesMediaSupport {
+  none,
+  audio,
+  audioAndVideo;
+
+  static final _astra = RegExp(r'^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$');
+
+  static bool isAstra(String upstreamId) => _astra.hasMatch(upstreamId);
+
+  static ResponsesMediaSupport resolve(
+    ProviderConfig config,
+    String upstreamId,
+  ) {
+    if (config.useResponseApi != true || !isAstra(upstreamId)) {
+      return none;
+    }
+    if (config.oauthProvider == OAuthProvider.chatgpt) return audio;
+    final uri = Uri.tryParse(config.baseUrl);
+    if (!config.isOAuth &&
+        uri != null &&
+        uri.scheme == 'https' &&
+        uri.host == 'api.openai.com' &&
+        uri.port == 443 &&
+        uri.userInfo.isEmpty &&
+        !uri.hasQuery &&
+        !uri.hasFragment &&
+        (uri.path == '/v1' || uri.path == '/v1/')) {
+      return audioAndVideo;
+    }
+    return none;
+  }
+}
+
+enum SpecSource {
+  override,
+  catalog,
+  guess,
+  vendor,
+  fallback,
+  learned,
+  providerDefault,
+}
 
 enum ModelSpecField {
   type,
@@ -116,6 +166,11 @@ class ModelSpecResolver {
   final ModelCatalogService _catalog;
   final OllamaModelService _ollama;
   final ModelListMetadataCache _modelLists;
+
+  Map<String, OpenRouterMediaModel> cachedOpenRouterMedia(
+    ProviderConfig cfg,
+    MediaMode mode,
+  ) => _modelLists.openRouterCatalog(cfg, mode);
   final Map<(String, String), _MemoEntry> _memo = {};
   int _seenCatalogVersion = -1;
 
@@ -213,7 +268,11 @@ class ModelSpecResolver {
     required Object? rawOverride,
   }) {
     final ov = rawOverride is Map
-        ? ModelSpecOverride.fromJson(rawOverride)
+        ? VendorDefaults.effectiveOverride(
+            cfg,
+            modelKey,
+            ModelSpecOverride.fromJson(rawOverride),
+          )
         : const ModelSpecOverride();
     final upstreamId = ov.apiModelId ?? modelKey;
     final upstreamMatch = _catalog.lookup(cfg, upstreamId);
@@ -225,23 +284,44 @@ class ModelSpecResolver {
     final keyMetadata = upstreamId != modelKey
         ? _modelLists.lookup(cfg, modelKey)
         : null;
-    final guess = ModelDefaultsGuesser.guess(upstreamId);
+    final guessId =
+        isArkMediaHost(Uri.tryParse(cfg.baseUrl)?.host ?? '') ||
+            cfg.id.toLowerCase() == 'bytedance'
+        ? arkMediaFamily(upstreamId, modelKey, ov.displayName ?? displayName)
+        : upstreamId;
+    final guess = ModelDefaultsGuesser.guess(guessId);
     final vendor = VendorDefaults.forProvider(cfg, modelId: upstreamId);
     final sources = <ModelSpecField, SpecSource>{};
 
-    final type = _resolveType(guess: guess, match: match, sources: sources);
+    final catalogOutputs =
+        upstreamMetadata?.catalogOutputs ?? keyMetadata?.catalogOutputs;
+    final type = _resolveType(
+      catalogOutputs: catalogOutputs,
+      mediaProtocol:
+          upstreamMetadata?.mediaProtocol ?? keyMetadata?.mediaProtocol,
+      id: upstreamId,
+      guess: guess,
+      match: match,
+      sources: sources,
+    );
     final input = _resolveModalities(
       catalogValues: match?.model.inputModalities,
       guessValues: guess.input,
       field: ModelSpecField.input,
       sources: sources,
     );
-    final output = _resolveModalities(
+    var output = _resolveModalities(
       catalogValues: match?.model.outputModalities,
       guessValues: guess.output,
       field: ModelSpecField.output,
       sources: sources,
     );
+    if (type == ModelType.chat &&
+        catalogOutputs?.image == true &&
+        !output.contains(Modality.image)) {
+      output = {...output, Modality.text, Modality.image}.toList();
+      sources[ModelSpecField.output] = SpecSource.vendor;
+    }
     final abilities = _resolveAbilities(
       match: match,
       guess: guess,
@@ -283,7 +363,12 @@ class ModelSpecResolver {
     );
     final pricing = _pick<ModelPricing>(
       vendor: upstreamMetadata?.pricing ?? keyMetadata?.pricing,
-      catalog: _catalogPricing(match),
+      catalog:
+          _catalogPricing(match) ??
+          _listPricing(_catalog.listPrice(upstreamId)) ??
+          (upstreamId != modelKey
+              ? _listPricing(_catalog.listPrice(modelKey))
+              : null),
       field: ModelSpecField.pricing,
       sources: sources,
     );
@@ -309,6 +394,117 @@ class ModelSpecResolver {
     sources[ModelSpecField.dynamicWebSearch] = SpecSource.guess;
     sources[ModelSpecField.remoteImageUrls] = SpecSource.guess;
     sources[ModelSpecField.promptCacheControl] = SpecSource.guess;
+    if (TokenDanceMediaProtocol.isHost(Uri.tryParse(cfg.baseUrl)?.host)) {
+      final protocol =
+          upstreamMetadata?.mediaProtocol ??
+          keyMetadata?.mediaProtocol ??
+          TokenDanceMediaProtocol.known(upstreamId);
+      if (protocol?.chatImage == true) {
+        base = base.copyWith(
+          type: ModelType.chat,
+          input: {...base.input, Modality.text, Modality.image}.toList(),
+          output: {...base.output, Modality.text, Modality.image}.toList(),
+        );
+      } else if (protocol?.mode case final mode?) {
+        final video = mode == MediaMode.video;
+        base = base.copyWith(
+          type: video ? ModelType.video : ModelType.image,
+          input: [
+            Modality.text,
+            if (protocol != TokenDanceMediaProtocol.openAiImage &&
+                !upstreamId.endsWith('-t2v'))
+              Modality.image,
+          ],
+          output: [video ? Modality.video : Modality.image],
+          abilities: const [],
+        );
+        sources[ModelSpecField.type] =
+            upstreamMetadata?.mediaProtocol != null ||
+                keyMetadata?.mediaProtocol != null
+            ? SpecSource.vendor
+            : SpecSource.guess;
+      } else if (protocol == TokenDanceMediaProtocol.unsupported &&
+          base.type == ModelType.chat) {
+        base = base.copyWith(
+          type: ModelType.other,
+          input: const [],
+          output: const [],
+          abilities: const [],
+        );
+        sources[ModelSpecField.type] = SpecSource.vendor;
+      }
+    }
+    final media =
+        upstreamMetadata?.openRouterMedia ?? keyMetadata?.openRouterMedia;
+    if (media != null &&
+        OpenRouterMediaModel.isHost(Uri.tryParse(cfg.baseUrl)?.host)) {
+      final video = media.mode == MediaMode.video;
+      final chat = media.fields['chat'] == true;
+      final chatInputs = media.fields['chatInputs'];
+      final chatOutputs = media.fields['chatOutputs'];
+      base = base.copyWith(
+        type: chat
+            ? ModelType.chat
+            : video
+            ? ModelType.video
+            : ModelType.image,
+        input: _protocolInput(
+          cfg,
+          upstreamId,
+          {
+            if (chat)
+              ...(chatInputs is List
+                  ? Modality.values.where((m) => chatInputs.contains(m.name))
+                  : base.input),
+            Modality.text,
+            if (media.capabilities.maxReferences > 0) Modality.image,
+          }.toList(),
+        ),
+        output: {
+          if (chat)
+            ...(chatOutputs is List
+                ? Modality.values.where((m) => chatOutputs.contains(m.name))
+                : base.output),
+          if (chat) Modality.text,
+          video ? Modality.video : Modality.image,
+        }.toList(),
+        abilities: chat ? base.abilities : const [],
+      );
+      sources[ModelSpecField.type] = SpecSource.vendor;
+    }
+    if (ReplicateMediaModel.isHost(Uri.tryParse(cfg.baseUrl)?.host)) {
+      final model = ReplicateMediaModel.find(upstreamId);
+      if (model != null) {
+        final video = model.mode == MediaMode.video;
+        base = base.copyWith(
+          type: video ? ModelType.video : ModelType.image,
+          input: [
+            Modality.text,
+            if (model.capabilities.maxReferences > 0) Modality.image,
+          ],
+          output: [video ? Modality.video : Modality.image],
+          abilities: const [],
+        );
+        sources[ModelSpecField.type] = SpecSource.vendor;
+      }
+    }
+    if (cfg.isFal) {
+      final fal = resolveFalModel(upstreamId, cfg.modelOverrides[modelKey]);
+      final video = fal?.video ?? type == ModelType.video;
+      base = base.copyWith(
+        displayName: displayName ?? fal?.name ?? modelKey,
+        type: video ? ModelType.video : ModelType.image,
+        input: [
+          Modality.text,
+          if ((fal?.capabilities.maxReferences ?? 1) > 0) Modality.image,
+        ],
+        output: [if (video) Modality.video else Modality.image],
+        abilities: const [],
+      );
+      sources[ModelSpecField.type] = fal == null
+          ? SpecSource.guess
+          : SpecSource.catalog;
+    }
     final discovered = _ollama.lookup(cfg, upstreamId);
     if (discovered != null) {
       base = discovered.applyTo(base);
@@ -335,6 +531,18 @@ class ModelSpecResolver {
       ]) {
         sources[field] = SpecSource.vendor;
       }
+    }
+    final learnedWindow =
+        cfg.learnedContextWindows[cfg.contextWindowRoute(
+          modelKey,
+          apiId: upstreamId,
+        )];
+    if (learnedWindow != null) {
+      base = base.copyWith(contextWindow: learnedWindow);
+      sources[ModelSpecField.contextWindow] = SpecSource.learned;
+    } else if (base.contextWindow == null && cfg.defaultContextWindow != null) {
+      base = base.copyWith(contextWindow: cfg.defaultContextWindow);
+      sources[ModelSpecField.contextWindow] = SpecSource.providerDefault;
     }
     final spec = ov.applyTo(base, applyDisplayName: true);
     _markOverrideSources(ov, sources);
@@ -365,12 +573,21 @@ class ModelSpecResolver {
       cfg.id,
       explicitType: cfg.providerType,
     );
+    if (kind == ProviderKind.openai && cfg.useResponseApi == true) {
+      final support = ResponsesMediaSupport.resolve(cfg, modelId);
+      return [
+        for (final modality in input)
+          if (modality != Modality.audio && modality != Modality.video)
+            modality,
+        if (support != ResponsesMediaSupport.none) Modality.audio,
+        if (support == ResponsesMediaSupport.audioAndVideo) Modality.video,
+      ];
+    }
     final pdfOnly =
         kind == ProviderKind.claude ||
         (kind == ProviderKind.google &&
             cfg.vertexAI == true &&
-            modelId.toLowerCase().startsWith('claude-')) ||
-        (kind == ProviderKind.openai && cfg.useResponseApi == true);
+            modelId.toLowerCase().startsWith('claude-'));
     final officialOpenAi =
         kind == ProviderKind.openai &&
         Uri.tryParse(cfg.baseUrl)?.host.toLowerCase() == 'api.openai.com';
@@ -386,6 +603,8 @@ class ModelSpecResolver {
   static int _fingerprint(ProviderConfig cfg, String? displayName) {
     return Object.hash(
       cfg.baseUrl,
+      cfg.defaultContextWindow,
+      cfg.learnedContextWindows,
       cfg.providerType,
       cfg.vertexAI,
       cfg.projectId,
@@ -399,21 +618,50 @@ class ModelSpecResolver {
   }
 
   static ModelType _resolveType({
+    required ModelListOutputs? catalogOutputs,
+    required TokenDanceMediaProtocol? mediaProtocol,
+    required String id,
     required ModelGuess guess,
     required CatalogMatch? match,
     required Map<ModelSpecField, SpecSource> sources,
   }) {
-    if (guess.type == ModelType.embedding) {
-      sources[ModelSpecField.type] = SpecSource.guess;
-      return ModelType.embedding;
+    if (catalogOutputs != null) {
+      sources[ModelSpecField.type] = SpecSource.vendor;
+      if (catalogOutputs.text) return ModelType.chat;
+      if (catalogOutputs.embedding) return ModelType.embedding;
+      if (catalogOutputs.decision && !catalogOutputs.video) {
+        return ModelType.decision;
+      }
+      if (!catalogOutputs.decision &&
+          mediaProtocol != TokenDanceMediaProtocol.unsupported) {
+        if (catalogOutputs.video) return ModelType.video;
+        if (catalogOutputs.image) return ModelType.image;
+      }
     }
     if (match != null) {
       final outs = match.model.outputModalities;
       sources[ModelSpecField.type] = SpecSource.catalog;
-      if (outs.contains('image') && !outs.contains('text')) {
+      if (!outs.contains('text') &&
+          (outs.contains('embeddings') || outs.contains('embedding'))) {
+        return ModelType.embedding;
+      }
+      if (!outs.contains('text') &&
+          (outs.contains('decisions') || outs.contains('decision'))) {
+        return ModelType.decision;
+      }
+      if (outs.contains('video') &&
+          !outs.contains('text') &&
+          (guess.type == ModelType.chat || guess.type == ModelType.video)) {
+        return ModelType.video;
+      }
+      if (outs.contains('image') &&
+          !outs.contains('text') &&
+          (guess.type == ModelType.chat || guess.type == ModelType.image) &&
+          !id.toLowerCase().split('/').last.startsWith('gemini-') &&
+          !isGeminiImageModel(id)) {
         return ModelType.image;
       }
-      return ModelType.chat;
+      if (guess.type == ModelType.chat) return guess.type;
     }
     sources[ModelSpecField.type] = SpecSource.guess;
     return guess.type;
@@ -783,10 +1031,12 @@ class ModelSpecResolver {
     return null;
   }
 
-  static ModelPricing? _catalogPricing(CatalogMatch? match) {
-    if (match == null || match.inferred) return null;
-    final model = match.model;
-    if (model.costInput == null && model.costOutput == null) {
+  static ModelPricing? _catalogPricing(CatalogMatch? match) =>
+      match == null || match.inferred ? null : _listPricing(match.model);
+
+  static ModelPricing? _listPricing(CatalogModel? model) {
+    if (model == null ||
+        (model.costInput == null && model.costOutput == null)) {
       return null;
     }
     return ModelPricing(
@@ -794,6 +1044,7 @@ class ModelSpecResolver {
       output: model.costOutput,
       cacheRead: model.costCacheRead,
       cacheWrite: model.costCacheWrite,
+      tiers: model.costTiers,
     );
   }
 
