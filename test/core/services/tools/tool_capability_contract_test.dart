@@ -33,11 +33,16 @@ void main() {
     'list_dir',
     'glob',
     'grep',
+    'delegate',
+    'generate_image',
+    'kelivo',
   };
   const mobile = {...native, 'text_to_speech', 'browser'};
   const mobileGranted = {
     'calendar_query',
     'calendar_create',
+    'calendar_update',
+    'calendar_delete',
     'get_current_location',
   };
   final cases = {
