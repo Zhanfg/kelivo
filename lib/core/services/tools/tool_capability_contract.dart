@@ -257,7 +257,9 @@ ToolCapabilityMatrix _buildSeed() {
         ToolPermission.androidUsageAccess,
       }),
     },
-    // DeviceLocalToolsHandler.kt uses different permissions for query/create.
+    // DeviceLocalToolsHandler.kt requires READ_CALENDAR for query and
+    // READ_CALENDAR + WRITE_CALENDAR for create, update and delete. iOS needs
+    // full EventKit event access for all four.
     'calendar_query': {
       ...unsupported,
       android: ToolCapability.permissionGated({
@@ -265,14 +267,19 @@ ToolCapabilityMatrix _buildSeed() {
       }),
       ios: iosCalendar,
     },
-    'calendar_create': {
-      ...unsupported,
-      android: ToolCapability.permissionGated({
-        ToolPermission.androidReadCalendar,
-        ToolPermission.androidWriteCalendar,
-      }),
-      ios: iosCalendar,
-    },
+    for (final tool in [
+      'calendar_create',
+      'calendar_update',
+      'calendar_delete',
+    ])
+      tool: {
+        ...unsupported,
+        android: ToolCapability.permissionGated({
+          ToolPermission.androidReadCalendar,
+          ToolPermission.androidWriteCalendar,
+        }),
+        ios: iosCalendar,
+      },
     'get_current_location': {...unsupported, android: location, ios: location},
     for (final tool in [
       'reminders_query',
@@ -306,6 +313,11 @@ ToolCapabilityMatrix _buildSeed() {
     'shell': {ToolPlatform.web: unavailable},
     // The context reader operates on messages supplied by the conversation.
     'read_chat_context': native,
+    // Delegation, chat image generation and app control have no per-OS support
+    // probe and run through shared Dart/Flutter services on the five native
+    // targets. Their registration still intersects assistant switches and
+    // configured delegation/image providers.
+    for (final tool in ['delegate', 'generate_image', 'kelivo']) tool: native,
     // Search and memory registration depends on settings, with no per-OS
     // availability declaration for the configured backend.
     for (final tool in [
