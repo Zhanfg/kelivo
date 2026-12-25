@@ -220,14 +220,14 @@ Future<bool> confirmBatchHardDelete(
 
 Future<bool> confirmOrphanCleanup(
   BuildContext context, {
-  required int count,
+  required String message,
 }) async {
   final l10n = AppLocalizations.of(context)!;
   final result = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Text(l10n.memoryOrphanConfirmTitle),
-      content: Text(l10n.memoryOrphanConfirmContent(count)),
+      content: Text(message),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(ctx).pop(false),
@@ -1327,6 +1327,7 @@ class _MemoryEntryEditFormState extends State<MemoryEntryEditForm> {
             // Title already names the sheet; omit redundant label.
             label: '',
             controller: _content,
+            textCapitalization: TextCapitalization.sentences,
             hintText: l10n.memoryEntryContentHint,
             minLines: 4,
             maxLines: 10,
@@ -1891,7 +1892,10 @@ class MemoryOrphanBanner extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               backgroundColor: cs.error,
               onTap: () async {
-                if (!await confirmOrphanCleanup(context, count: count)) {
+                if (!await confirmOrphanCleanup(
+                  context,
+                  message: l10n.memoryOrphanConfirmContent(count),
+                )) {
                   return;
                 }
                 if (!context.mounted) return;

@@ -117,7 +117,7 @@ class _SearchServiceEditorPageState extends State<SearchServiceEditorPage> {
       widget.initialService ?? BingLocalOptions(id: _serviceId),
     );
     _initializeControllers(
-      widget.initialService ?? _defaultService(_selectedType, _serviceId),
+      widget.initialService ?? defaultSearchService(_selectedType, _serviceId),
     );
     _usage = _cachedUsage(widget.initialService);
     if (widget.autoQueryUsage && _hasUsageCredential(widget.initialService)) {
@@ -716,6 +716,16 @@ class _SearchServiceEditorPageState extends State<SearchServiceEditorPage> {
             _markDirty();
           },
         ),
+      ];
+    }
+    if (service is KeenableOptions) {
+      return [
+        field(
+          key: 'apiKey',
+          label: l10n.searchServicesDialogApiKeyOptional,
+          obscure: true,
+        ),
+        _buildMultiKeyEntry(context),
       ];
     }
     if (service is YouSearchOptions) {
@@ -1336,7 +1346,7 @@ class _SearchServiceEditorPageState extends State<SearchServiceEditorPage> {
 
   void _changeType(String type) {
     if (type == _selectedType) return;
-    final next = _defaultService(type, _serviceId);
+    final next = defaultSearchService(type, _serviceId);
     for (final controller in _controllers.values) {
       controller.dispose();
     }
@@ -1557,6 +1567,8 @@ class _SearchServiceEditorPageState extends State<SearchServiceEditorPage> {
     } else if (service is YouSearchOptions) {
       _putController('apiKey', service.apiKey);
       _putController('contentMode', service.contentMode);
+    } else if (service is KeenableOptions) {
+      _putController('apiKey', service.apiKey);
     }
   }
 
@@ -1788,6 +1800,12 @@ class _SearchServiceEditorPageState extends State<SearchServiceEditorPage> {
           contentMode: YouSearchOptions.normalizeContentMode(
             _text('contentMode'),
           ),
+        );
+      case 'keenable':
+        return KeenableOptions(
+          id: _serviceId,
+          apiKey: _text('apiKey'),
+          extraApiKeys: _extraApiKeys,
         );
       case 'kelivo':
         return KelivoOptions(id: _serviceId);
@@ -2779,73 +2797,9 @@ String _typeForService(SearchServiceOptions service) {
   if (service is ParallelOptions) return 'parallel';
   if (service is KimiOptions) return 'kimi';
   if (service is YouSearchOptions) return 'you';
+  if (service is KeenableOptions) return 'keenable';
   if (service is KelivoOptions) return 'kelivo';
   return 'bing_local';
-}
-
-SearchServiceOptions _defaultService(String type, String id) {
-  switch (type) {
-    case 'bing_local':
-      return BingLocalOptions(id: id);
-    case 'duckduckgo':
-      return DuckDuckGoOptions(id: id);
-    case 'tavily':
-      return TavilyOptions(id: id, apiKey: '');
-    case 'exa':
-      return ExaOptions(id: id, apiKey: '');
-    case 'exa_mcp':
-      return ExaMcpOptions(id: id);
-    case 'zhipu':
-      return ZhipuOptions(id: id, apiKey: '');
-    case 'searxng':
-      return SearXNGOptions(id: id, url: '');
-    case '4get':
-      return FourGetOptions(id: id, url: '');
-    case 'linkup':
-      return LinkUpOptions(id: id, apiKey: '');
-    case 'brave':
-      return BraveOptions(id: id, apiKey: '');
-    case 'metaso':
-      return MetasoOptions(id: id, apiKey: '');
-    case 'jina':
-      return JinaOptions(id: id, apiKey: '');
-    case 'ollama':
-      return OllamaOptions(id: id, apiKey: '');
-    case 'deepseek':
-      return DeepSeekOptions(id: id, apiKey: '');
-    case 'perplexity':
-      return PerplexityOptions(id: id, apiKey: '');
-    case 'bocha':
-      return BochaOptions(id: id, apiKey: '');
-    case 'doubao':
-      return DoubaoOptions(id: id, apiKey: '');
-    case 'kagi':
-      return KagiOptions(id: id, apiKey: '');
-    case 'serper':
-      return SerperOptions(id: id, apiKey: '');
-    case 'querit':
-      return QueritOptions(id: id, apiKey: '');
-    case 'grok':
-      return GrokOptions(id: id, apiKey: '');
-    case 'stepfun':
-      return StepFunOptions(id: id, apiKey: '');
-    case 'firecrawl':
-      return FirecrawlOptions(id: id, apiKey: '');
-    case 'tinyfish':
-      return TinyFishOptions(id: id, apiKey: '');
-    case 'anysearch':
-      return AnySearchOptions(id: id, apiKey: '');
-    case 'parallel':
-      return ParallelOptions(id: id, apiKey: '');
-    case 'kimi':
-      return KimiOptions(id: id, apiKey: '');
-    case 'you':
-      return YouSearchOptions(id: id, apiKey: '');
-    case 'kelivo':
-      return KelivoOptions(id: id);
-    default:
-      return BingLocalOptions(id: id);
-  }
 }
 
 String _serviceTypeName(BuildContext context, String type) {
@@ -2907,6 +2861,8 @@ String _serviceTypeName(BuildContext context, String type) {
       return l10n.searchServiceNameKimi;
     case 'you':
       return l10n.searchServiceNameYou;
+    case 'keenable':
+      return l10n.searchServiceNameKeenable;
     case 'kelivo':
       return l10n.searchServiceNameKelivo;
     default:
@@ -2943,6 +2899,7 @@ const _providerTypes = <({String type, String brand})>[
   (type: 'parallel', brand: 'parallel'),
   (type: 'kimi', brand: 'kimi'),
   (type: 'you', brand: 'you'),
+  (type: 'keenable', brand: 'keenable'),
 ];
 
 @Preview(

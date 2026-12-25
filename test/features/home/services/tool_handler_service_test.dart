@@ -8,6 +8,7 @@ import 'package:Kelivo/core/models/image_context.dart';
 import 'package:Kelivo/core/services/api/request_image_context.dart';
 import 'package:Kelivo/core/services/api/tool_call_cancellation.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mcp_client/mcp_client.dart' as mcp;
@@ -30,6 +31,174 @@ import '../../../support/business_test_harness.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets(
+    'calendar changes use the live assistant and stop when a tool is disabled',
+    (tester) async {
+      final prefs = createBusinessTestPreferences();
+      final assistants = AssistantProvider(preferences: prefs);
+      final settings = SettingsProvider(prefs);
+      final mcp = McpProvider(preferences: prefs);
+      final tools = McpToolService();
+      final chat = _PermissionChat(Conversation(id: 'test', title: 'Unbound'));
+      final approvals = ToolApprovalService();
+      for (final service in [
+        assistants,
+        settings,
+        mcp,
+        tools,
+        chat,
+        approvals,
+      ]) {
+        addTearDown(service.dispose);
+      }
+      await Future.wait([assistants.loaded, settings.loaded, mcp.loaded]);
+      final id = await assistants.addAssistant(name: 'Calendar');
+      await assistants.setCurrentAssistant(id);
+      await assistants.updateAssistant(
+        assistants.getById(id)!.copyWith(localToolIds: ['calendar_delete']),
+      );
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: assistants),
+            ChangeNotifierProvider.value(value: settings),
+            ChangeNotifierProvider.value(value: mcp),
+            ChangeNotifierProvider.value(value: tools),
+            ChangeNotifierProvider<ChatService>.value(value: chat),
+          ],
+          child: const SizedBox.shrink(),
+        ),
+      );
+      final handler =
+          ToolHandlerService(
+            contextProvider: tester.element(find.byType(SizedBox)),
+          ).buildToolCallHandler(
+            settings,
+            assistants.getById(id),
+            conversationId: 'test',
+            approvalService: approvals,
+          )!;
+      const channel = MethodChannel('app.device_tools');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return '{"id":"42","title":"Yoga","recurring":false,"all_day":true,"start":"2026-12-24","end":"2026-12-25"}';
+      });
+      final pending = handler('calendar_delete', {
+        'event_id': '42',
+      }, toolCallId: 'remove');
+      await tester.pump();
+      expect(approvals.pendingRequests.single.allowFullAccess, isFalse);
+      await assistants.updateAssistant(
+        assistants.getById(id)!.copyWith(localToolIds: []),
+      );
+      expect(
+        ClientToolResult.fromHandler(await pending).content,
+        contains('tool_disabled'),
+      );
+      expect(approvals.hasPending, isFalse);
+      final disabled = await handler('calendar_delete', {
+        'event_id': '42',
+      }, toolCallId: 'retry');
+      expect(
+        ClientToolResult.fromHandler(disabled).content,
+        contains('tool_disabled'),
+      );
+      expect(calls, ['getCalendarEvent']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'app control enforces assistant ownership on retries and while waiting for approval',
+    (tester) async {
+      late SettingsProvider settings;
+      late AssistantProvider assistants;
+      late McpProvider mcp;
+      late String id;
+      final mcpTools = McpToolService();
+      final approvals = ToolApprovalService();
+      await tester.runAsync(() async {
+        final h = await createBusinessTestHarness();
+        settings = SettingsProvider(h.preferences);
+        assistants = AssistantProvider(preferences: h.preferences);
+        mcp = McpProvider(preferences: h.preferences);
+        await Future.wait([settings.loaded, assistants.loaded, mcp.loaded]);
+        id = await assistants.addAssistant(name: 'Owner');
+        await assistants.setCurrentAssistant(id);
+        await assistants.updateAssistant(
+          assistants.getById(id)!.copyWith(localToolIds: ['kelivo']),
+        );
+      });
+      final chat = _PermissionChat(Conversation(id: 'test', title: 'Unbound'));
+      addTearDown(chat.dispose);
+      addTearDown(mcp.dispose);
+      addTearDown(mcpTools.dispose);
+      addTearDown(settings.dispose);
+      addTearDown(assistants.dispose);
+      addTearDown(approvals.dispose);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<ChatService>.value(value: chat),
+            ChangeNotifierProvider<AssistantProvider>.value(value: assistants),
+            ChangeNotifierProvider<McpProvider>.value(value: mcp),
+            ChangeNotifierProvider<McpToolService>.value(value: mcpTools),
+          ],
+          child: const SizedBox.shrink(),
+        ),
+      );
+      final handle =
+          ToolHandlerService(
+            contextProvider: tester.element(find.byType(SizedBox)),
+          ).buildToolCallHandler(
+            settings,
+            assistants.getById(id),
+            conversationId: 'test',
+            approvalService: approvals,
+          )!;
+      await tester.runAsync(() async {
+        const add = {
+          'command':
+              'kelivo provider add --name Alpha --base-url https://example.test',
+        };
+        final first = ClientToolResult.fromHandler(
+          await handle('kelivo', add, toolCallId: 'first'),
+        );
+        expect(first.content, contains('Added'), reason: first.content);
+        expect(
+          ClientToolResult.fromHandler(
+            await handle('kelivo', add, toolCallId: 'first'),
+          ).content,
+          first.content,
+        );
+        final conflict = ClientToolResult.fromHandler(
+          await handle('kelivo', {
+            'command': 'kelivo provider remove Alpha',
+          }, toolCallId: 'first'),
+        );
+        expect(conflict.content, contains('call_id_conflict'));
+        final pending = handle('kelivo', {
+          'command': 'kelivo provider remove Alpha',
+        }, toolCallId: 'remove');
+        await Future<void>.delayed(Duration.zero);
+        expect(approvals.hasPending, true);
+        await assistants.updateAssistant(
+          assistants.getById(id)!.copyWith(localToolIds: []),
+        );
+        final denied = ClientToolResult.fromHandler(await pending);
+        expect(denied.content, contains('tool_disabled'));
+        expect(approvals.hasPending, false);
+        expect(
+          settings.providerConfigs.values.any((v) => v.name == 'Alpha'),
+          true,
+        );
+      });
+    },
+  );
   testWidgets(
     'image recall checks the current switch during an existing request',
     (tester) async {
@@ -582,7 +751,7 @@ void main() {
               tools: [McpToolConfig(enabled: true, name: bare)],
             ),
           );
-          final routes = service.captureMcpToolRoutes(assistant);
+          final routes = await service.captureMcpToolRoutes(assistant);
           final definitions = service.buildToolDefinitions(
             settings,
             assistant,
@@ -699,7 +868,7 @@ void main() {
           final service = ToolHandlerService(
             contextProvider: tester.element(find.byType(SizedBox)),
           );
-          final snapshot = service.captureMcpToolRoutes(
+          final snapshot = await service.captureMcpToolRoutes(
             assistants.getById(assistantId),
             conversationId: 'conv-1',
           );

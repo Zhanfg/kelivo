@@ -56,6 +56,32 @@ Conversations, settings and files are stored locally. Kelivo has no account syst
 </tr>
 <tr>
 <td width="180" align="center" valign="middle">
+  <a href="https://go.toter.me/?from=kelivo"><img src="docs/sponsors/sean-ai.png" alt="Sean AI" width="150"></a><br />
+  <b><a href="https://go.toter.me/?from=kelivo">Sean AI</a></b>
+</td>
+<td valign="middle">Thanks to <a href="https://go.toter.me/?from=kelivo">Sean AI</a> for sponsoring Kelivo! Start chatting with 20 free requests in Kelivo without signing up or entering an API key. Sean AI offers Rumeng (入梦), DeepSeek, Gemini, Claude, and other popular models for companionship, creative writing, and everyday chat. Sign up and check in daily for free credits, or <a href="https://go.toter.me/buy?from=kelivo">get a monthly plan</a> for unlimited chats.</td>
+</tr>
+<tr>
+<td width="180" align="center" valign="middle">
+  <a href="https://layso.ai">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/sponsors/layso-ai-dark.png">
+      <img src="docs/sponsors/layso-ai.png" alt="LAYSO AI" width="150">
+    </picture>
+  </a><br />
+  <b><a href="https://layso.ai">LAYSO AI</a></b>
+</td>
+<td valign="middle">Thanks to <a href="https://layso.ai">LAYSO AI</a> for sponsoring Kelivo! Use one API key for Claude, GPT, Gemini, DeepSeek, Grok, Codex, and more. LAYSO AI is fully compatible with the OpenAI API and uses smart routing to connect to Kelivo and other AI clients. Pay as you go without a subscription. Select models cost less than 10% of the official price. <a href="https://layso.ai">Sign up</a> to get 1🍪. When a friend signs up through your invite, you each get 1🍪, and you earn a commission every time they top up.</td>
+</tr>
+<tr>
+<td width="180" align="center" valign="middle">
+  <a href="https://console.x6.ai/register?code=gEu7fmAi"><img src="docs/sponsors/x6-ai.png" alt="x6.ai" width="150"></a><br />
+  <b><a href="https://console.x6.ai/register?code=gEu7fmAi">x6.ai</a></b>
+</td>
+<td valign="middle">Thanks to <a href="https://console.x6.ai/register?code=gEu7fmAi">x6.ai</a> for sponsoring Kelivo! One API key for Claude, GPT, Gemini, DeepSeek, Grok and more, fully OpenAI-compatible. Plans start at just $5 a month, about 1 RMB a day. Clients for Windows, Mac, Android, iPhone, and HarmonyOS — zero setup, works out of the box, beginner-friendly. <a href="https://console.x6.ai/register?code=gEu7fmAi">Sign up</a> and get 20% off your first top-up.</td>
+</tr>
+<tr>
+<td width="180" align="center" valign="middle">
   <a href="https://sui-xiang.com"><img src="docs/sponsors/suixiang.jpg" alt="随想AI中转" width="150"></a><br />
   <b><a href="https://sui-xiang.com">随想AI中转</a></b>
 </td>
@@ -63,15 +89,16 @@ Conversations, settings and files are stored locally. Kelivo has no account syst
 </tr>
 <tr>
 <td width="180" align="center" valign="middle">
-  <a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="150"></a>
+  <a href="https://api.mutoken.top"><img src="docs/sponsors/mumu-api.png" alt="Mumu API" width="150"></a><br />
+  <b><a href="https://api.mutoken.top">Mumu API</a></b>
 </td>
-<td valign="middle"><b><a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo">MaruCode</a></b> 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余。本站不搞充值营销套路，主要提供 Codex（GPT 6.2 Astra Sol 等）、Claude Code（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，独家支持 WebSocket 协议，Cache Hit 90%+，明码标价（Codex 0.3x，CC 1.7x）。站内 3K 人，欢迎学校、企业、工作室和个人对接。<a href="https://images-2.muteki.site">生图工作台🖼️</a></td>
+<td valign="middle">Thanks to <a href="https://api.mutoken.top">Mumu API</a> for sponsoring Kelivo! Mumu API offers direct, stable access to genuine GPT, Claude, Gemini, and other leading models, with transparent 1:1 credit conversion and no conversation storage.<br />Enter <code>kelivo</code> to claim exclusive limited-time credits!</td>
 </tr>
 <tr>
 <td width="180" align="center" valign="middle">
-  <b><a href="https://ai.ota1245.top/">砂糖酒馆</a></b>
+  <a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="150"></a>
 </td>
-<td valign="middle">Thanks to <a href="https://ai.ota1245.top/">砂糖酒馆</a> for sponsoring Kelivo! Focused on character chat with transparent, per-request pricing. Offers mainstream text models including Gemini, Claude, DeepSeek and GLM, plus NAI image generation, TTS and video models. Prioritizes privacy, with no data reselling or model substitution, and a 1:1 recharge credit ratio. <a href="https://www.16688.com.cn/shop/S929990">Purchase credits</a>.</td>
+<td valign="middle"><b><a href="https://api.muteki.site/register?aff=kelivo&promo=kelivo">MaruCode</a></b> 是一家偶尔做做慈善的小破站 API，自营号池，已运营半年有余。本站不搞充值营销套路，主要提供 Codex（GPT 6.2 Astra Sol 等）、Claude Code（Claude Fable 5.2、Opus 5.5 等）、GPT Image 2.6 等主流模型，独家支持 WebSocket 协议，Cache Hit 90%+，明码标价（Codex 0.3x，CC 1.7x）。站内 3K 人，欢迎学校、企业、工作室和个人对接。<a href="https://images-2.muteki.site">生图工作台🖼️</a></td>
 </tr>
 </table>
 
@@ -96,6 +123,8 @@ If Kelivo is useful to you, you can also [support the project on WeChat](docx/sp
 | Windows | [GitHub Releases](https://github.com/Chevey339/kelivo/releases/latest) | Installer (`setup.exe`) or portable ZIP | Windows 10 or 11 |
 | Linux | [GitHub Releases](https://github.com/Chevey339/kelivo/releases/latest) | AppImage, DEB, RPM, tar.gz | x86_64 |
 | HarmonyOS | [kelivo-ohos](https://github.com/Chevey339/kelivo-ohos) | Maintained in a separate repository | — |
+
+Linux uses the system player for video playback. Install `ffmpeg` for video covers with AppImage or tar.gz builds.
 
 The [download page](https://kelivo.psycheas.top/downloads) on the website lists the same builds.
 

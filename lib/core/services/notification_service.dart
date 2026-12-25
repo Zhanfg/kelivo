@@ -2,8 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../../utils/platform_utils.dart';
 
 typedef ChatCompletionNotificationSender =
     Future<void> Function({
@@ -28,7 +32,8 @@ class NotificationService {
     return id;
   }
 
-  static bool _inited = false;
+  // Null until the first attempt completes.
+  static bool? _initialized;
   static Future<void>? _initialization;
   static String? _pendingConversationId;
   static final Map<String, String> _pendingMessageIds = {};
@@ -66,18 +71,20 @@ class NotificationService {
   }
 
   static Future<void> ensureInitialized() async {
-    if (!Platform.isAndroid && !Platform.isIOS) return;
-    if (_inited) return;
+    if (_initialized == true) return;
     final existing = _initialization;
     if (existing != null) {
       await existing;
       return;
     }
 
-    final initialization = _initializeAndroid();
+    final initialization = _initialize();
     _initialization = initialization;
     try {
       await initialization;
+    } catch (_) {
+      _initialized = false;
+      rethrow;
     } finally {
       if (identical(_initialization, initialization)) {
         _initialization = null;
@@ -85,22 +92,36 @@ class NotificationService {
     }
   }
 
-  static Future<void> _initializeAndroid() async {
-    // Android initialization
-    const AndroidInitializationSettings androidInit =
-        AndroidInitializationSettings('@drawable/ic_background_generation');
-    const InitializationSettings init = InitializationSettings(
-      android: androidInit,
-      iOS: DarwinInitializationSettings(
-        requestAlertPermission: false,
-        requestBadgePermission: false,
-        requestSoundPermission: false,
+  static Future<void> _initialize() async {
+    const darwin = DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    );
+    const init = InitializationSettings(
+      android: AndroidInitializationSettings(
+        '@drawable/ic_background_generation',
+      ),
+      iOS: darwin,
+      macOS: darwin,
+      linux: LinuxInitializationSettings(defaultActionName: 'Kelivo'),
+      windows: WindowsInitializationSettings(
+        appName: 'Kelivo',
+        appUserModelId: 'com.psyche.kelivo',
+        guid: '12bca841-3421-4e09-8e47-1ed7f2c23911',
       ),
     );
-    await _plugin.initialize(
-      init,
+    final result = await _plugin.initialize(
+      settings: init,
       onDidReceiveNotificationResponse: _handleNotificationResponse,
     );
+    // iOS and macOS return the permission request result. Deferring the
+    // request at startup yields false even when permission is already granted.
+    if (result == false &&
+        defaultTargetPlatform != TargetPlatform.iOS &&
+        defaultTargetPlatform != TargetPlatform.macOS) {
+      throw StateError('Notification initialization failed');
+    }
 
     // Create channel
     final android = _plugin
@@ -111,10 +132,12 @@ class NotificationService {
       await android.createNotificationChannel(_channel);
       // Runtime notification permission (Android 13+) should be requested by app UI if needed
     }
-    _inited = true;
+    _initialized = true;
 
-    // The response callback covers warm starts. Cold starts must be queried
-    // explicitly after plugin initialization.
+    // Windows delivers even a cold-start tap through the callback. Its launch
+    // details replay the same tap, which would open the conversation twice.
+    if (defaultTargetPlatform == TargetPlatform.windows) return;
+
     try {
       final launchDetails = await _plugin.getNotificationAppLaunchDetails();
       if (launchDetails?.didNotificationLaunchApp == true) {
@@ -122,6 +145,20 @@ class NotificationService {
         if (response != null) _handleNotificationResponse(response);
       }
     } catch (_) {}
+  }
+
+  static Future<bool> requestDesktopCompletionPermission() async {
+    try {
+      await ensureInitialized();
+      if (defaultTargetPlatform != TargetPlatform.macOS) return true;
+      final mac = _plugin
+          .resolvePlatformSpecificImplementation<
+            MacOSFlutterLocalNotificationsPlugin
+          >();
+      return await mac?.requestPermissions(alert: true, sound: true) ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Ensure Android 13+ notifications permission is granted (no-op on lower versions/other platforms).
@@ -150,14 +187,20 @@ class NotificationService {
     String? title,
     String? body,
   }) async {
-    if (!Platform.isAndroid && !Platform.isIOS) return;
     if (conversationId.trim().isEmpty) return;
+    // A failed Windows registration retains a native callback. Retry when the
+    // user enables notifications again, never on each background completion.
+    if (defaultTargetPlatform == TargetPlatform.windows &&
+        _initialized == false &&
+        _initialization == null) {
+      return;
+    }
     await ensureInitialized();
     await _plugin.show(
-      notificationIdForConversation(conversationId),
-      title ?? 'Generation complete',
-      body ?? 'Assistant reply has been generated',
-      NotificationDetails(
+      id: notificationIdForConversation(conversationId),
+      title: title ?? 'Generation complete',
+      body: body ?? 'Assistant reply has been generated',
+      notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
           _channel.id,
           _channel.name,
@@ -178,6 +221,11 @@ class NotificationService {
           presentSound: true,
           threadIdentifier: 'kelivo.chat-completion',
         ),
+        macOS: const DarwinNotificationDetails(
+          threadIdentifier: 'kelivo.chat-completion',
+        ),
+        linux: const LinuxNotificationDetails(),
+        windows: const WindowsNotificationDetails(),
       ),
       payload: '$_chatCompletionPayloadPrefix$conversationId',
     );
@@ -196,6 +244,15 @@ class NotificationService {
     final conversationId = conversationIdFromPayload(response.payload);
     if (conversationId == null) return;
     openConversation(conversationId);
+    if (PlatformUtils.isDesktop) unawaited(_revealDesktopWindow());
+  }
+
+  static Future<void> _revealDesktopWindow() async {
+    try {
+      if (await windowManager.isMinimized()) await windowManager.restore();
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (_) {}
   }
 
   /// Also receives taps from the native ongoing notification, overlay and

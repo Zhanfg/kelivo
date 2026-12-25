@@ -103,6 +103,8 @@ class _RecordingTtsProvider extends TtsProvider {
   @override
   Future<void> speak(
     String text, {
+    String? messageId,
+    bool regenerate = false,
     bool flush = true,
     bool waitForCompletion = true,
     bool plainText = false,
@@ -499,7 +501,6 @@ void main() {
             assistantMessage: message,
             apiMessages: const [],
             userImagePaths: const [],
-            allowImagesApiRouting: false,
             providerKey: 'test',
             modelId: 'test-model',
             assistant: null,

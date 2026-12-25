@@ -1,16 +1,34 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart' show CancelToken;
+import '../../../../core/services/media/fal_model_discovery.dart';
+import '../../../provider/widgets/fal_catalog_notice.dart';
+
+import '../../../../core/services/media/fal_model_catalog.dart';
+
 import 'package:flutter/widgets.dart';
 
+import '../../../../core/models/context_price_tier.dart';
+import '../../../../core/models/media_creation.dart';
 import '../../../../core/models/model_spec.dart';
+import '../../../../core/services/media/adapters/native_image_size.dart';
+import '../../../../core/services/media/adapters/openai_videos.dart';
+import '../../../../core/services/media/ark_media_models.dart';
+import '../../../../core/services/media/media_adapter.dart' show MediaAdapter;
+import '../../../../core/services/media/media_adapter_resolver.dart';
+import '../../../../core/services/media/media_model_overrides.dart';
+import '../../../../core/services/media/media_request.dart';
 import '../../../../core/models/image_generation_options.dart';
 import '../../../../core/models/request_budget.dart';
+import '../../../../core/models/media_pricing.dart';
+import '../../../../core/services/model_catalog/model_catalog_service.dart';
 import '../../../../core/models/avatar_config.dart';
 import '../../../../utils/avatar_files.dart';
 import '../../../../core/providers/settings_provider.dart';
 import '../../../../core/services/api/builtin_tools.dart';
 import '../../../../core/services/logging/flutter_logger.dart';
 import '../../../../core/services/model_spec/model_spec_resolver.dart';
+import '../../../../core/services/model_spec/vendor_defaults.dart';
 import '../../../../l10n/app_localizations.dart';
 
 const List<ReasoningLevel> kModelSpecEditableLevels = [
@@ -32,6 +50,23 @@ class ModelSpecFormController extends ChangeNotifier {
        isNew = isNew {
     avatar = isNew ? null : config.modelAvatar(modelKey);
     final override = isNew ? null : config.modelOverrides[modelKey];
+    final savedPrice = MediaPricing.parse(
+      override is Map ? override['mediaPricing'] : null,
+    );
+    mediaPriceUnit = savedPrice?.output.unit;
+    mediaRateController = TextEditingController(
+      text: _formatDouble(savedPrice?.output.price),
+    );
+    mediaInputRateController = TextEditingController(
+      text: _formatDouble(savedPrice?.additional['text.input']?.price),
+    );
+    mediaCurrencyController = TextEditingController(
+      text: savedPrice?.currency ?? 'USD',
+    );
+    media = MediaModelOverrides.fromModelOverride(override);
+    mediaExtraController = TextEditingController(
+      text: _encodePatch(media.extra),
+    );
     requestBudget = RequestBudgetOverrides.fromJson(
       override is Map ? override['requestBudget'] : null,
     );
@@ -50,6 +85,7 @@ class ModelSpecFormController extends ChangeNotifier {
     base = resolved.base;
     sources = resolved.sources;
     draft = resolved.override;
+    _resetUnsupportedMediaPrice();
     apiModelIdController = TextEditingController(
       text: isNew ? '' : resolved.spec.upstreamId,
     );
@@ -62,24 +98,7 @@ class ModelSpecFormController extends ChangeNotifier {
     maxOutputController = TextEditingController(
       text: _formatInt(resolved.spec.maxOutput),
     );
-    final pricing = resolved.spec.pricing;
-    pricingInputController = TextEditingController(
-      text: _formatDouble(pricing?.input),
-    );
-    pricingOutputController = TextEditingController(
-      text: _formatDouble(pricing?.output),
-    );
-    pricingCacheReadController = TextEditingController(
-      text: _formatDouble(pricing?.cacheRead),
-    );
-    pricingCacheWriteController = TextEditingController(
-      text: _formatDouble(pricing?.cacheWrite),
-    );
-    currencyController = TextEditingController(
-      text: isOverridden(ModelSpecField.pricing)
-          ? (draft.pricing?.currency ?? 'USD')
-          : (pricing?.currency ?? ''),
-    );
+    _syncPricingControllers(resolved.spec.pricing);
     for (final level in [ReasoningLevel.on, ...kModelSpecEditableLevels]) {
       budgetControllers[level] = TextEditingController(
         text: _formatInt(draft.reasoning?.budgets?[level]),
@@ -136,6 +155,154 @@ class ModelSpecFormController extends ChangeNotifier {
     notifyListeners();
   }
 
+  MediaPriceUnit? mediaPriceUnit;
+  late final TextEditingController mediaRateController,
+      mediaInputRateController,
+      mediaCurrencyController;
+  bool _mediaPriceTouched = false;
+
+  MediaPricing? get catalogMediaPrice => ModelCatalogService.instance
+      .mediaPrice(config, apiModelIdController.text.trim());
+  void selectMediaPriceUnit(MediaPriceUnit? unit) {
+    if (unit == mediaPriceUnit) return;
+    final wasAutomatic = mediaPriceUnit == null;
+    mediaPriceUnit = unit;
+    final reference = catalogMediaPrice;
+    if (wasAutomatic) {
+      mediaCurrencyController.text = reference?.currency ?? 'USD';
+    }
+    final sameReference =
+        reference != null &&
+        reference.output.unit == unit &&
+        reference.currency == mediaCurrencyController.text.trim().toUpperCase();
+    mediaRateController.text = sameReference
+        ? _formatDouble(reference.output.price)
+        : '';
+    mediaInputRateController.text =
+        sameReference && unit == MediaPriceUnit.millionTokens
+        ? _formatDouble(reference.additional['text.input']?.price)
+        : '';
+    mediaPriceChanged();
+  }
+
+  void mediaPriceChanged() {
+    _mediaPriceTouched = true;
+    notifyListeners();
+  }
+
+  bool get _validMediaPrice {
+    if (!hasMediaSettings || mediaPriceUnit == null) return true;
+    bool validRate(String raw) {
+      final rate = double.tryParse(raw.trim());
+      return rate != null && rate.isFinite && rate >= 0;
+    }
+
+    final input = mediaInputRateController.text.trim();
+    return validRate(mediaRateController.text) &&
+        (mediaPriceUnit != MediaPriceUnit.millionTokens ||
+            input.isEmpty ||
+            validRate(input)) &&
+        mediaCurrencyController.text.trim().isNotEmpty;
+  }
+
+  late MediaModelOverrides media;
+  late final TextEditingController mediaExtraController;
+  bool _mediaTouched = false;
+
+  MediaMode get mediaMode =>
+      spec.type == ModelType.video ? MediaMode.video : MediaMode.image;
+  bool get hasMediaSettings =>
+      spec.type.isMedia ||
+      spec.type == ModelType.chat && spec.output.contains(Modality.image);
+  MediaApiProtocol get mediaProtocol =>
+      media.protocol.mode == mediaMode ? media.protocol : MediaApiProtocol.auto;
+  String get _mediaKey => isNew ? apiModelIdController.text.trim() : _modelKey;
+
+  MediaAdapter? get automaticMediaAdapter =>
+      const MediaAdapterResolver().resolve(
+        _mediaPreviewConfig,
+        mediaMode,
+        modelId: _mediaKey,
+        protocol: MediaApiProtocol.auto,
+      );
+
+  bool get canSuggestArkVideo =>
+      mediaMode == MediaMode.video &&
+      automaticMediaAdapter is OpenAiVideosAdapter &&
+      arkMediaFamily(
+        apiModelIdController.text.trim(),
+        _mediaKey,
+        displayNameController.text,
+      ).contains('seedance-');
+
+  bool get isArkEndpoint =>
+      apiModelIdController.text.trim().toLowerCase().startsWith('ep-') &&
+      (_config.id.toLowerCase() == 'bytedance' ||
+          isArkMediaHost(Uri.tryParse(_config.baseUrl)?.host ?? '') ||
+          media.protocol == MediaApiProtocol.arkImage ||
+          media.protocol == MediaApiProtocol.arkVideo);
+
+  String? get arkEndpointDisplayFamily =>
+      isArkEndpoint ? namedArkMediaFamily(displayNameController.text) : null;
+
+  ProviderConfig get _mediaPreviewConfig {
+    return _config.copyWith(
+      modelOverrides: {
+        ..._config.modelOverrides,
+        _mediaKey: {
+          ...draft.toJson(),
+          'apiModelId': apiModelIdController.text.trim(),
+          'name': displayNameController.text.trim(),
+        },
+      },
+    );
+  }
+
+  bool get hasMediaModelData => const MediaAdapterResolver().hasModelData(
+    _mediaPreviewConfig,
+    mediaMode,
+    _mediaKey,
+    protocol: mediaProtocol,
+  );
+
+  MediaCapabilities get mediaDefaults {
+    final config = _mediaPreviewConfig;
+    return const MediaAdapterResolver()
+            .resolve(
+              config,
+              mediaMode,
+              modelId: _mediaKey,
+              protocol: mediaProtocol,
+            )
+            ?.capabilities(config, _mediaKey) ??
+        const MediaCapabilities(aspectRatios: standardImageRatios);
+  }
+
+  MediaCapabilities get mediaCapabilities =>
+      media.apply(mediaDefaults, video: mediaMode == MediaMode.video);
+
+  void setMediaValue(String key, Object? value) {
+    media = MediaModelOverrides.fromJson({...media.toJson(), key: value});
+    _mediaTouched = true;
+    notifyListeners();
+  }
+
+  void resetMedia() {
+    media = const MediaModelOverrides();
+    mediaExtraController.clear();
+    _mediaTouched = true;
+    notifyListeners();
+  }
+
+  void mediaExtraChanged(String _) {
+    _mediaTouched = true;
+  }
+
+  bool get _validMediaExtra =>
+      !hasMediaSettings ||
+      mediaExtraController.text.trim().isEmpty ||
+      _tryParseJsonObject(mediaExtraController.text.trim()) != null;
+
   late ModelSpec base;
   late Map<ModelSpecField, SpecSource> sources;
   late ModelSpecOverride draft;
@@ -146,11 +313,12 @@ class ModelSpecFormController extends ChangeNotifier {
   late final TextEditingController displayNameController;
   late final TextEditingController contextWindowController;
   late final TextEditingController maxOutputController;
-  late final TextEditingController pricingInputController;
-  late final TextEditingController pricingOutputController;
-  late final TextEditingController pricingCacheReadController;
-  late final TextEditingController pricingCacheWriteController;
-  late final TextEditingController currencyController;
+  final basePrice = TokenPriceFields();
+  final priceTiers = <TokenPriceFields>[];
+  final perRequestController = TextEditingController();
+  bool _pricePerRequest = false;
+  bool get pricePerRequest => _pricePerRequest;
+  final currencyController = TextEditingController();
   final Map<ReasoningLevel, TextEditingController> budgetControllers = {};
   final Map<ReasoningLevel, TextEditingController> customPatchControllers = {};
   final Map<ReasoningLevel, String?> _customPatchErrors = {};
@@ -159,7 +327,14 @@ class ModelSpecFormController extends ChangeNotifier {
   String get modelKey => _modelKey;
   ProviderConfig get config => _config;
 
-  ModelSpec get spec => _spec ??= draft.applyTo(base, applyDisplayName: true);
+  ModelSpec get spec => _spec ??= VendorDefaults.effectiveOverride(
+    _config,
+    base.id,
+    draft,
+  ).applyTo(base, applyDisplayName: true);
+
+  bool get fixedGrokReasoning =>
+      VendorDefaults.hasFixedGrokReasoning(_config, spec.upstreamId);
 
   bool get isApiModelIdOverridden => draft.apiModelId != null;
   bool get isDisplayNameOverridden => draft.displayName != null;
@@ -184,7 +359,7 @@ class ModelSpecFormController extends ChangeNotifier {
       ModelSpecField.sampling => draft.sampling != null,
       ModelSpecField.contextWindow => draft.contextWindow != null,
       ModelSpecField.maxOutput => draft.maxOutput != null,
-      ModelSpecField.pricing => draft.pricing != null,
+      ModelSpecField.pricing => pricePerRequest || draft.pricing != null,
       ModelSpecField.dynamicWebSearch => draft.dynamicWebSearch != null,
       ModelSpecField.remoteImageUrls => draft.remoteImageUrls != null,
       ModelSpecField.promptCacheControl => draft.promptCacheControl != null,
@@ -262,6 +437,7 @@ class ModelSpecFormController extends ChangeNotifier {
   void resetDisplayName() {
     _displayNameTouched = false;
     draft = draft.copyWith(clearDisplayName: true);
+    if (isArkEndpoint) _reresolveBase();
     _setControllerText(
       displayNameController,
       isNew ? (draft.apiModelId ?? '') : base.displayName,
@@ -482,33 +658,63 @@ class ModelSpecFormController extends ChangeNotifier {
     _changed();
   }
 
-  void setPricingInput(double? value) => _setPricing(
-    (current) => _pricing(current, input: value, clearInput: true),
-  );
+  void addPriceTier() {
+    priceTiers.add(TokenPriceFields());
+    pricingChanged();
+  }
 
-  void setPricingOutput(double? value) => _setPricing(
-    (current) => _pricing(current, output: value, clearOutput: true),
-  );
+  void removePriceTier(TokenPriceFields fields) {
+    priceTiers.remove(fields);
+    fields.dispose();
+    pricingChanged();
+  }
 
-  void setPricingCacheRead(double? value) => _setPricing(
-    (current) => _pricing(current, cacheRead: value, clearCacheRead: true),
-  );
+  void setPricePerRequest(bool value) {
+    _pricePerRequest = value;
+    pricingChanged();
+  }
 
-  void setPricingCacheWrite(double? value) => _setPricing(
-    (current) => _pricing(current, cacheWrite: value, clearCacheWrite: true),
-  );
+  void pricingChanged() {
+    final fixed = pricePerRequest ? _rate(perRequestController) : null;
+    if (pricePerRequest && fixed == null) {
+      // An incomplete edit is not an explicit zero price.
+      _changed();
+      return;
+    }
+    final unit = currencyController.text.trim().toUpperCase();
+    final currency = unit.isEmpty ? 'USD' : unit;
+    // Keep edits in both sets of fields, but only save the active unit.
+    final pricing = fixed != null
+        ? ModelPricing.perRequest(fixed, currency: currency)
+        : ModelPricing(
+            input: basePrice.inputRate,
+            output: basePrice.outputRate,
+            cacheRead: basePrice.cacheReadRate,
+            cacheWrite: basePrice.cacheWriteRate,
+            currency: currency,
+            tiers: [
+              for (final fields in priceTiers)
+                if (fields.tier case final tier?) tier,
+            ]..sort((a, b) => a.threshold.compareTo(b.threshold)),
+          );
+    draft = draft.copyWith(pricing: pricing);
+    _changed();
+  }
 
-  void setCurrency(String? value) {
-    final currency = (value ?? '').trim();
-    _setPricing(
-      (current) => ModelPricing(
-        input: current.input,
-        output: current.output,
-        cacheRead: current.cacheRead,
-        cacheWrite: current.cacheWrite,
-        currency: currency.isEmpty ? 'USD' : currency.toUpperCase(),
-      ),
-    );
+  bool get _validPrices {
+    if (spec.type.isMedia) return true;
+    if (pricePerRequest) return _rate(perRequestController) != null;
+    if (!basePrice.valid) return false;
+    if (priceTiers.isEmpty) return true;
+    if (basePrice.inputRate == null || basePrice.outputRate == null) {
+      return false;
+    }
+    final thresholds = <int>{};
+    for (final fields in priceTiers) {
+      final tier = fields.tier;
+      if (tier == null || !thresholds.add(tier.threshold)) return false;
+    }
+    return true;
   }
 
   void setApiModelId(String value) {
@@ -519,11 +725,9 @@ class ModelSpecFormController extends ChangeNotifier {
     if (apiModelIdController.text != value) {
       _setControllerText(apiModelIdController, value);
     }
-    if (isNew) {
-      _reresolveBase();
-      if (!_displayNameTouched) {
-        _setControllerText(displayNameController, trimmed);
-      }
+    _reresolveBase();
+    if (isNew && !_displayNameTouched) {
+      _setControllerText(displayNameController, trimmed);
     }
     _changed();
   }
@@ -537,6 +741,7 @@ class ModelSpecFormController extends ChangeNotifier {
     if (displayNameController.text != value) {
       _setControllerText(displayNameController, value);
     }
+    if (isArkEndpoint) _reresolveBase();
     _changed();
   }
 
@@ -578,17 +783,26 @@ class ModelSpecFormController extends ChangeNotifier {
     return BuiltInToolNames.parseFromOverride(draft.toJson()).contains(name);
   }
 
+  bool get _validModelId {
+    final id = apiModelIdController.text.trim();
+    return id.length >= 2 && (!config.isFal || isFalEndpointId(id));
+  }
+
   String? validate(AppLocalizations l10n) {
-    final apiModelId = apiModelIdController.text.trim();
-    if (apiModelId.isEmpty || apiModelId.length < 2) {
-      return l10n.modelDetailSheetInvalidIdError;
+    if (!_validMediaExtra) return l10n.modelSpecFormInvalidJson;
+    if (!_validModelId) {
+      return config.isFal
+          ? l10n.falInvalidEndpointId
+          : l10n.modelDetailSheetInvalidIdError;
     }
-    if (_invalidNumber(contextWindowController.text) ||
-        _invalidNumber(maxOutputController.text) ||
-        _invalidNumber(pricingInputController.text, decimal: true) ||
-        _invalidNumber(pricingOutputController.text, decimal: true) ||
-        _invalidNumber(pricingCacheReadController.text, decimal: true) ||
-        _invalidNumber(pricingCacheWriteController.text, decimal: true)) {
+    if (!_validPrices) {
+      return pricePerRequest || priceTiers.isEmpty
+          ? l10n.modelSpecFormInvalidNumber
+          : l10n.modelSpecFormInvalidPriceTier;
+    }
+    if (!_validMediaPrice ||
+        _invalidNumber(contextWindowController.text) ||
+        _invalidNumber(maxOutputController.text)) {
       return l10n.modelSpecFormInvalidNumber;
     }
     for (final controller in budgetControllers.values) {
@@ -614,11 +828,51 @@ class ModelSpecFormController extends ChangeNotifier {
     return null;
   }
 
-  Future<bool> save(SettingsProvider settings) async {
-    if (!_hasValidDraft()) return false;
+  bool _saving = false;
+  bool get saving => _saving;
+  bool _disposed = false;
+  CancelToken? _falLookup;
+  Object? _falError;
+
+  String saveErrorMessage(AppLocalizations l10n) => _falError == null
+      ? l10n.modelDetailSheetSaveFailedMessage
+      : falCatalogErrorMessage(l10n, _falError!);
+
+  Future<bool> save(
+    SettingsProvider settings, {
+    FalModelDiscovery? falCatalog,
+    bool Function()? canSave,
+  }) async {
+    if (_saving || !_hasValidDraft()) return false;
+    _saving = true;
+    _falError = null;
     _commitIdentityFields();
 
     try {
+      final apiModelId = apiModelIdController.text.trim();
+      final savedOverride = isNew ? null : _config.modelOverrides[_modelKey];
+      Map<String, dynamic>? falEndpoint;
+      if (FalModelDiscovery.needsSchema(_config, apiModelId, savedOverride)) {
+        notifyListeners();
+        final token = _falLookup = CancelToken();
+        try {
+          falEndpoint = falCatalog == null
+              ? await FalModelDiscovery.fetchEndpoint(
+                  _config,
+                  apiModelId,
+                  token,
+                )
+              : await falCatalog.endpoint(apiModelId);
+        } catch (error) {
+          _falError = error;
+          return false;
+        }
+        if (_disposed ||
+            token.isCancelled ||
+            apiModelId != apiModelIdController.text.trim()) {
+          return false;
+        }
+      }
       var savedAvatar = avatar;
       if (_avatarTouched && savedAvatar?.type == AvatarType.file) {
         savedAvatar = AvatarConfig(
@@ -626,14 +880,26 @@ class ModelSpecFormController extends ChangeNotifier {
           value: await importAvatarFile(savedAvatar!.value),
         );
       }
+      if (_disposed || canSave?.call() == false) return false;
       final current = settings.providerConfigs[providerId] ?? _config;
-      final apiModelId = apiModelIdController.text.trim();
+      if (falEndpoint != null && current.baseUrl != _config.baseUrl) {
+        return false;
+      }
       final key = isNew ? _nextModelKey(current, apiModelId) : _modelKey;
       final payload = _payloadForSave(
         currentConfig: current,
         previous: current.modelOverrides[key],
         logicalKey: key,
       );
+      if (falEndpoint != null) {
+        payload['falEndpoint'] = falEndpoint;
+        if (falEndpoint['category'] is String) {
+          // A public endpoint has one output type, regardless of the form's initial tab.
+          payload.remove('type');
+          payload.remove('output');
+          payload.remove('input');
+        }
+      }
       if (_avatarTouched) {
         payload.remove('avatar');
         if (savedAvatar != null) payload['avatar'] = savedAvatar.toJson();
@@ -649,6 +915,30 @@ class ModelSpecFormController extends ChangeNotifier {
         final options = imageGeneration.toJson();
         if (options.isNotEmpty) payload['imageGeneration'] = options;
       }
+      if (_mediaPriceTouched && hasMediaSettings) {
+        payload.remove('mediaPricing');
+        if (mediaPriceUnit case final unit?) {
+          payload['mediaPricing'] = MediaPricing(
+            MediaRate(unit, double.parse(mediaRateController.text.trim())),
+            currency: mediaCurrencyController.text.trim().toUpperCase(),
+            additional: {
+              if (unit == MediaPriceUnit.millionTokens &&
+                  mediaInputRateController.text.trim().isNotEmpty)
+                'text.input': MediaRate(
+                  MediaPriceUnit.millionTokens,
+                  double.parse(mediaInputRateController.text.trim()),
+                ),
+            },
+          ).toJson();
+        }
+      }
+      if (_mediaTouched && hasMediaSettings) {
+        final data = media.toJson()..remove('extra');
+        final extra = _tryParseJsonObject(mediaExtraController.text.trim());
+        if (extra != null && extra.isNotEmpty) data['extra'] = extra;
+        payload.remove('media');
+        if (data.isNotEmpty) payload['media'] = data;
+      }
       final overrides = Map<String, dynamic>.from(current.modelOverrides);
       overrides[key] = payload;
       await settings.setProviderConfig(
@@ -663,20 +953,31 @@ class ModelSpecFormController extends ChangeNotifier {
     } catch (e, st) {
       FlutterLogger.log('[ModelSpecForm] save failed: $e\n$st', tag: 'Model');
       return false;
+    } finally {
+      _saving = false;
+      _falLookup = null;
+      if (!_disposed) notifyListeners();
     }
     return true;
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _falLookup?.cancel();
+    mediaExtraController.dispose();
+    mediaRateController.dispose();
+    mediaInputRateController.dispose();
+    mediaCurrencyController.dispose();
     apiModelIdController.dispose();
     displayNameController.dispose();
     contextWindowController.dispose();
     maxOutputController.dispose();
-    pricingInputController.dispose();
-    pricingOutputController.dispose();
-    pricingCacheReadController.dispose();
-    pricingCacheWriteController.dispose();
+    perRequestController.dispose();
+    basePrice.dispose();
+    for (final fields in priceTiers) {
+      fields.dispose();
+    }
     currencyController.dispose();
     for (final controller in budgetControllers.values) {
       controller.dispose();
@@ -689,14 +990,29 @@ class ModelSpecFormController extends ChangeNotifier {
 
   void _changed() {
     _spec = null;
+    _resetUnsupportedMediaPrice();
     notifyListeners();
   }
 
+  void _resetUnsupportedMediaPrice() {
+    final unit = mediaPriceUnit;
+    if (unit == null || !hasMediaSettings || unit.supports(mediaMode)) return;
+    mediaPriceUnit = null;
+    mediaRateController.clear();
+    mediaInputRateController.clear();
+    _mediaPriceTouched = true;
+  }
+
   void _reresolveBase() {
-    final id = draft.apiModelId ?? '';
+    final id = draft.apiModelId ?? (isNew ? '' : _modelKey);
+    final key = isNew ? (id.isEmpty ? 'custom' : id) : _modelKey;
     final resolved = ModelSpecResolver.instance.resolve(
-      _config.copyWith(modelOverrides: const {}),
-      id.isEmpty ? 'custom' : id,
+      _config.copyWith(
+        modelOverrides: {
+          key: {if (id.isNotEmpty && id != key) 'apiModelId': id},
+        },
+      ),
+      key,
       displayName: draft.displayName ?? (id.isEmpty ? '' : id),
     );
     base = resolved.base;
@@ -725,51 +1041,34 @@ class ModelSpecFormController extends ChangeNotifier {
         : draft.copyWith(reasoning: next);
   }
 
-  void _setPricing(ModelPricing Function(ModelPricing current) update) {
-    final current = draft.pricing ?? base.pricing ?? const ModelPricing();
-    draft = draft.copyWith(pricing: update(current));
-    _changed();
-  }
-
-  ModelPricing _pricing(
-    ModelPricing current, {
-    double? input,
-    bool clearInput = false,
-    double? output,
-    bool clearOutput = false,
-    double? cacheRead,
-    bool clearCacheRead = false,
-    double? cacheWrite,
-    bool clearCacheWrite = false,
-  }) {
-    return ModelPricing(
-      input: clearInput ? input : (input ?? current.input),
-      output: clearOutput ? output : (output ?? current.output),
-      cacheRead: clearCacheRead ? cacheRead : (cacheRead ?? current.cacheRead),
-      cacheWrite: clearCacheWrite
-          ? cacheWrite
-          : (cacheWrite ?? current.cacheWrite),
-      currency: current.currency,
-    );
-  }
-
   void _syncPricingControllers(ModelPricing? pricing) {
-    _setControllerText(pricingInputController, _formatDouble(pricing?.input));
-    _setControllerText(pricingOutputController, _formatDouble(pricing?.output));
+    _pricePerRequest = pricing?.perRequest != null;
     _setControllerText(
-      pricingCacheReadController,
-      _formatDouble(pricing?.cacheRead),
+      perRequestController,
+      _formatDouble(pricing?.perRequest),
     );
+    _setControllerText(basePrice.input, _formatDouble(pricing?.input));
+    _setControllerText(basePrice.output, _formatDouble(pricing?.output));
+    _setControllerText(basePrice.cacheRead, _formatDouble(pricing?.cacheRead));
     _setControllerText(
-      pricingCacheWriteController,
+      basePrice.cacheWrite,
       _formatDouble(pricing?.cacheWrite),
     );
-    _setControllerText(
-      currencyController,
-      isOverridden(ModelSpecField.pricing)
-          ? (draft.pricing?.currency ?? 'USD')
-          : (pricing?.currency ?? ''),
-    );
+    _setControllerText(currencyController, pricing?.currency ?? '');
+    for (final fields in priceTiers) {
+      fields.dispose();
+    }
+    priceTiers.clear();
+    for (final tier in pricing?.tiers ?? const <ContextPriceTier>[]) {
+      priceTiers.add(
+        TokenPriceFields()
+          ..threshold.text = tier.threshold.toString()
+          ..input.text = _formatDouble(tier.input)
+          ..output.text = _formatDouble(tier.output)
+          ..cacheRead.text = _formatDouble(tier.cacheRead)
+          ..cacheWrite.text = _formatDouble(tier.cacheWrite),
+      );
+    }
   }
 
   void _commitIdentityFields() {
@@ -786,14 +1085,11 @@ class ModelSpecFormController extends ChangeNotifier {
   }
 
   bool _hasValidDraft() {
-    final apiModelId = apiModelIdController.text.trim();
-    if (apiModelId.isEmpty || apiModelId.length < 2) return false;
-    if (_invalidNumber(contextWindowController.text) ||
-        _invalidNumber(maxOutputController.text) ||
-        _invalidNumber(pricingInputController.text, decimal: true) ||
-        _invalidNumber(pricingOutputController.text, decimal: true) ||
-        _invalidNumber(pricingCacheReadController.text, decimal: true) ||
-        _invalidNumber(pricingCacheWriteController.text, decimal: true)) {
+    if (!_validMediaExtra || !_validModelId) return false;
+    if (!_validPrices ||
+        !_validMediaPrice ||
+        _invalidNumber(contextWindowController.text) ||
+        _invalidNumber(maxOutputController.text)) {
       return false;
     }
     for (final controller in budgetControllers.values) {
@@ -838,14 +1134,21 @@ class ModelSpecFormController extends ChangeNotifier {
       modelId: isNew ? '' : logicalKey,
     );
     final builtInTools = BuiltInToolNames.orderedForStorage(builtInSet);
-    if (spec.type == ModelType.embedding || builtInTools.isEmpty) {
+    if (spec.type.hasFixedAbilities || builtInTools.isEmpty) {
       json.remove('builtInTools');
     } else {
       json['builtInTools'] = builtInTools;
     }
-    if (spec.type == ModelType.embedding) {
+    if (spec.type.hasFixedAbilities) {
       json.remove('output');
       json.remove('abilities');
+    }
+    // Media models have their own editor. Do not save hidden chat price edits.
+    if (spec.type.isMedia) {
+      json.remove('pricing');
+      if (previous is Map && previous.containsKey('pricing')) {
+        json['pricing'] = previous['pricing'];
+      }
     }
     if (previous is Map) {
       final prev = Map<String, dynamic>.from(previous);
@@ -947,11 +1250,58 @@ class ModelSpecFormController extends ChangeNotifier {
     return null;
   }
 
-  static bool _invalidNumber(String raw, {bool decimal = false}) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return false;
-    return decimal
-        ? double.tryParse(trimmed) == null
-        : int.tryParse(trimmed) == null;
+  static bool _invalidNumber(String raw) =>
+      raw.trim().isNotEmpty && int.tryParse(raw.trim()) == null;
+}
+
+double? _rate(TextEditingController field) {
+  final value = double.tryParse(field.text.trim());
+  return value != null && value.isFinite && value >= 0 ? value : null;
+}
+
+/// Keeps incomplete edits in the form until every required rate is valid.
+final class TokenPriceFields {
+  final threshold = TextEditingController();
+  final input = TextEditingController();
+  final output = TextEditingController();
+  final cacheRead = TextEditingController();
+  final cacheWrite = TextEditingController();
+
+  double? get inputRate => _rate(input);
+  double? get outputRate => _rate(output);
+  double? get cacheReadRate => _rate(cacheRead);
+  double? get cacheWriteRate => _rate(cacheWrite);
+
+  bool get valid => [
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+  ].every((field) => field.text.trim().isEmpty || _rate(field) != null);
+
+  ContextPriceTier? get tier {
+    final tokens = int.tryParse(threshold.text.trim(), radix: 10);
+    if (tokens == null ||
+        tokens <= 0 ||
+        !valid ||
+        inputRate == null ||
+        outputRate == null) {
+      return null;
+    }
+    return ContextPriceTier(
+      threshold: tokens,
+      input: inputRate!,
+      output: outputRate!,
+      cacheRead: cacheReadRate,
+      cacheWrite: cacheWriteRate,
+    );
+  }
+
+  void dispose() {
+    threshold.dispose();
+    input.dispose();
+    output.dispose();
+    cacheRead.dispose();
+    cacheWrite.dispose();
   }
 }

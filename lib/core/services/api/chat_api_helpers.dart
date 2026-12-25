@@ -33,7 +33,7 @@ Future<String> decodeUtf8Stream(
   http.ByteStream stream, {
   bool allowMalformed = true,
 }) async {
-  return utf8.decode(await stream.toBytes(), allowMalformed: allowMalformed);
+  return stream.transform(Utf8Decoder(allowMalformed: allowMalformed)).join();
 }
 
 const String _aihubmixAppCode = 'ZKRT3588';
@@ -290,7 +290,9 @@ Future<ParsedTextAndImages> parseTextAndImages(
       if (m1 != null && (literal == null || m1.end <= literal.start)) {
         final full = raw.substring(m1.start, m1.end);
         final url = (m1.group(1) ?? '').trim();
-        if (url.isEmpty) {
+        // A self-reference keeps Markdown literal when the tool result
+        // already supplies these pixels in the same reply.
+        if (url.isEmpty || imageReferences[url] == url) {
           buf.write(full);
           i = m1.end;
           continue;
@@ -381,8 +383,7 @@ Future<String> _encodeBase64File(String path, {bool withPrefix = false}) async {
     throw FileSystemException('rejected local path', path);
   }
   final file = File(resolved);
-  final bytes = await file.readAsBytes();
-  final b64 = base64Encode(bytes);
+  final b64 = await file.openRead().transform(base64.encoder).join();
   if (withPrefix) {
     final mime = mimeFromPath(resolved);
     return 'data:$mime;base64,$b64';
@@ -717,6 +718,13 @@ ResponseIncompleteException? throwIfInBandStreamError(
   } catch (_) {
     return null;
   }
+  return checkInBandResponseError(decoded, deferIncomplete: deferIncomplete);
+}
+
+ResponseIncompleteException? checkInBandResponseError(
+  Object? decoded, {
+  bool deferIncomplete = false,
+}) {
   if (decoded is! Map) return null;
   final type = (decoded['type'] ?? '').toString();
   if (type == 'error') {
@@ -725,7 +733,7 @@ ResponseIncompleteException? throwIfInBandStreamError(
     // ({"type":"error","code":...,"message":...}).
     final nested = decoded['error'];
     if (nested is Map && nested.isNotEmpty) {
-      _throwOnInBandStreamError(nested);
+      _throwOnInBandStreamError(nested, event: decoded);
     }
     _throwOnInBandStreamError(decoded);
   }
@@ -747,7 +755,7 @@ ResponseIncompleteException? throwIfInBandStreamError(
   }
   if (type == 'response.failed' || response['status'] == 'failed') {
     // Responses API terminal failure events nest the error under `response`.
-    _throwOnInBandStreamError(response['error']);
+    _throwOnInBandStreamError(response['error'], event: decoded);
     // A failure event without a parseable payload still must not fall
     // through and be treated as a normal finish.
     throw HttpException('Provider error: $type');
@@ -756,18 +764,38 @@ ResponseIncompleteException? throwIfInBandStreamError(
   return null;
 }
 
+/// Preserve the deadline separately from the error message. Only the UI
+/// formats it, so retry and authentication decisions see the original error.
+class UsageLimitException extends HttpException {
+  UsageLimitException(super.message, this.resetsAt);
+  final DateTime resetsAt;
+}
+
 /// Throws when [error] carries a provider error payload; no-op for the null or
 /// empty placeholders some providers emit on healthy chunks.
-void _throwOnInBandStreamError(Object? error) {
+void _throwOnInBandStreamError(Object? error, {Map? event}) {
   if (error is Map && error.isNotEmpty) {
     final message = (error['message'] ?? '').toString().trim();
-    final code = (error['code'] ?? error['type'] ?? '').toString().trim();
+    final code = (error['code'] ?? error['type'] ?? event?['code'] ?? '')
+        .toString()
+        .trim();
     final detail = message.isNotEmpty ? message : jsonEncode(error);
-    throw HttpException(
-      code.isEmpty
-          ? 'Provider error: $detail'
-          : 'Provider error ($code): $detail',
-    );
+    final text = code.isEmpty
+        ? 'Provider error: $detail'
+        : 'Provider error ($code): $detail';
+    final reset = error['resets_at'] ?? event?['resets_at'];
+    // Codex reports Unix seconds. Ignore expired, invalid or millisecond values.
+    if (code == 'usage_limit_reached' &&
+        reset is num &&
+        reset > 0 &&
+        reset < 253402300800) {
+      final time = DateTime.fromMillisecondsSinceEpoch(
+        (reset * 1000).toInt(),
+        isUtc: true,
+      );
+      if (time.isAfter(DateTime.now())) throw UsageLimitException(text, time);
+    }
+    throw HttpException(text);
   }
   if (error is String && error.trim().isNotEmpty) {
     throw HttpException('Provider error: ${error.trim()}');

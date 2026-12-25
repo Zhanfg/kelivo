@@ -36,6 +36,40 @@ class _Adapter implements HttpClientAdapter {
 }
 
 void main() {
+  test(
+    'streaming multipart bodies are read by the adapter on demand',
+    () async {
+      final adapter = _Adapter(() => const Stream.empty());
+      final client = DioHttpClient(adapter: adapter);
+      addTearDown(client.close);
+      Stream<List<int>> file() async* {
+        // Reading the file while staging or logging the request would put
+        // the entire upload in memory before the adapter sees the headers.
+        expect(adapter.requests, hasLength(1));
+        yield [1, 2];
+        yield Uint8List.fromList([3, 4]);
+      }
+
+      final request =
+          StreamingMultipartRequest('POST', Uri.https('example.test', '/files'))
+            ..fields['purpose'] = 'user_data'
+            ..files.add(
+              http.MultipartFile('file', file(), 4, filename: 'clip.mp4'),
+            );
+      final response = await client.send(request);
+      await response.stream.drain<void>();
+      expect(adapter.bodies.single, hasLength(request.contentLength));
+      expect(
+        adapter.requests.single.headers['content-length'],
+        '${request.contentLength}',
+      );
+      expect(
+        adapter.requests.single.headers['content-type'],
+        startsWith('multipart/form-data;'),
+      );
+    },
+  );
+
   for (final buffered in [false, true]) {
     for (final status in [200, 503]) {
       test(
@@ -45,7 +79,7 @@ void main() {
             'Connection closed while receiving data',
           );
           final client = DioHttpClient(
-            logRequests: false,
+            logMode: HttpLogMode.disabled,
             adapter: _Adapter(
               () => Stream<Uint8List>.error(failure),
               statusCode: status,
@@ -85,7 +119,7 @@ void main() {
         type: DioExceptionType.cancel,
       );
       final client = DioHttpClient(
-        logRequests: false,
+        logMode: HttpLogMode.disabled,
         adapter: _Adapter(
           () => Stream<Uint8List>.error(cancelled),
           statusCode: 503,
@@ -117,7 +151,7 @@ void main() {
             return body.future;
           }),
           cancelToken: token,
-          logRequests: false,
+          logMode: HttpLogMode.disabled,
         );
         addTearDown(client.close);
         addTearDown(() {
@@ -157,7 +191,7 @@ void main() {
     final client = DioHttpClient(
       adapter: _Adapter(() => source.stream),
       cancelToken: token,
-      logRequests: false,
+      logMode: HttpLogMode.disabled,
     );
     addTearDown(client.close);
     final response = await client.send(
@@ -180,7 +214,7 @@ void main() {
       final client = DioHttpClient(
         adapter: _Adapter(() => source.stream),
         cancelToken: token,
-        logRequests: false,
+        logMode: HttpLogMode.disabled,
       );
       addTearDown(client.close);
       final response = await client.send(
@@ -208,7 +242,10 @@ void main() {
       var cancellations = 0;
       source.onCancel = () => cancellations++;
       final adapter = _Adapter(() => source.stream);
-      final client = DioHttpClient(adapter: adapter, logRequests: false);
+      final client = DioHttpClient(
+        adapter: adapter,
+        logMode: HttpLogMode.disabled,
+      );
       addTearDown(client.close);
       final response = await client.send(
         http.Request('GET', Uri.parse('https://test.invalid')),
@@ -245,7 +282,7 @@ void main() {
       final client = DioHttpClient(
         adapter: adapter,
         cancelToken: token,
-        logRequests: false,
+        logMode: HttpLogMode.disabled,
       );
       addTearDown(client.close);
       final response = await client.send(
@@ -272,7 +309,7 @@ void main() {
       final client = DioHttpClient(
         adapter: _Adapter(() => source.stream),
         timeout: const Duration(milliseconds: 50),
-        logRequests: false,
+        logMode: HttpLogMode.disabled,
       );
       addTearDown(client.close);
       final response = await client.send(
@@ -307,7 +344,7 @@ void main() {
     final client = DioHttpClient(
       adapter: _Adapter(() => source.stream),
       cancelToken: token,
-      logRequests: false,
+      logMode: HttpLogMode.disabled,
     );
     addTearDown(client.close);
     final response = await client.send(

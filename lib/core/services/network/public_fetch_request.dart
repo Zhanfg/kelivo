@@ -154,8 +154,7 @@ class PublicFetchRequest {
     _socketClient = io;
     if (fixture == null) {
       io.connectionFactory = (uri, proxyHost, _) async {
-        if (proxyHost != null ||
-            SettingsProvider.routesThroughGlobalProxy(uri)) {
+        if (proxyHost != null || SettingsProvider.proxyForUrl(uri) != null) {
           throw const SocketException(
             'Fetch requires a direct public connection',
           );

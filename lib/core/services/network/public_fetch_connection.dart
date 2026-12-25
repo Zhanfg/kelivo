@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'pinned_tls_socket.dart';
+import 'pinned_http_socket.dart';
 import 'public_internet_address.dart';
 
 void validatePublicFetchUrl(Uri uri) {
@@ -45,7 +45,11 @@ Future<ConnectionTask<Socket>> connectPublicFetch(
       checkActive();
       try {
         final task = uri.isScheme('https')
-            ? await startPinnedTlsSocket(address, uri.port, uri.host)
+            ? await startPinnedHttpSocket(
+                address,
+                uri.port,
+                tlsHostname: uri.host,
+              )
             : await Socket.startConnect(address, uri.port);
         pending = task;
         if (stopped) task.cancel();

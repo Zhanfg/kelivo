@@ -18,17 +18,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../../core/providers/message_favorites_provider.dart';
+import '../../../core/providers/tts_provider.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../../core/models/chat_message.dart';
+import '../../../core/providers/settings_provider.dart'
+    show SettingsProvider, TokenFooterPlacement, TokenFooterItem;
 import '../../../core/models/message_part.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/models/assistant_regex.dart';
 import '../../../utils/assistant_regex.dart';
+import '../../../shared/markdown/chat_text_scale.dart';
 import '../../../shared/widgets/ios_checkbox.dart';
 import '../../../shared/widgets/selection_scroll_container.dart';
 import '../../chat/widgets/chat_message_widget.dart';
 import '../../chat/widgets/timeline_projection.dart';
+import '../../chat/widgets/chat_creation_images.dart';
 import '../../chat/widgets/timeline_visibility.dart';
 import '../../chat/utils/thinking_tag_parser.dart';
 import '../../chat/widgets/message_more_sheet.dart';
@@ -53,7 +59,8 @@ typedef OnDeleteMessage =
 typedef OnForkConversation = Future<void> Function(ChatMessage message);
 typedef OnSelectMessages =
     void Function(int messageIndex, List<ChatMessage> messages);
-typedef OnSpeakMessage = Future<void> Function(ChatMessage message);
+typedef OnSpeakMessage =
+    Future<void> Function(ChatMessage message, {bool regenerate});
 typedef OnSuggestionTap = void Function(String suggestion);
 typedef OnRecoveredAskUserAnswer =
     Future<void> Function(
@@ -87,6 +94,95 @@ class TranslationUiState {
   final VoidCallback? onToggle;
 
   const TranslationUiState({this.expanded = true, this.onToggle});
+}
+
+/// A bookmark for a temporarily unmounted timeline. It holds no list state.
+class MessageListReadingPosition {
+  const MessageListReadingPosition._(this.pixels, [this._slot]);
+
+  final double pixels;
+  final ({
+    String id,
+    double offset,
+    double fraction,
+    double? width,
+    double? fontScale,
+    double? codeFontSize,
+  })?
+  _slot;
+
+  bool get atLatest => _slot == null;
+
+  static MessageListReadingPosition? capture(ScrollController controller) {
+    final position = controller.positions.singleOrNull;
+    if (position == null || !position.hasContentDimensions) return null;
+    final list = position.context.storageContext
+        .findAncestorStateOfType<_MessageListViewState>();
+    if (list == null || !list.widget.listController.isAttached) return null;
+    final pixels = position.pixels.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (!list.widget.hasMoreAfter && position.extentAfter <= 1) {
+      return MessageListReadingPosition._(pixels);
+    }
+    final index = list.widget.listController.visibleRange?.$1;
+    if (index == null || index >= list._effectiveRenderModels.length) {
+      return null;
+    }
+    final leading = list._paintedLeadingOffset(index);
+    if (leading == null) return null;
+    final height = list.widget.listController.extentForIndex(index).$1;
+    final offset = pixels - leading;
+    return MessageListReadingPosition._(pixels, (
+      id: list._effectiveRenderModels[index].slotId,
+      offset: offset,
+      fraction: height > 0 ? (offset / height).clamp(0.0, 1.0) : 0.0,
+      width: list.context.size?.width,
+      fontScale: list._estimatedFontScale,
+      codeFontSize: list.widget.codeFontSize,
+    ));
+  }
+
+  /// The new lazy list may estimate offscreen rows differently. Align the
+  /// reading point to its message if the initial pixel offset no longer fits.
+  bool align(ScrollPosition position) {
+    final slot = _slot;
+    if (slot == null || !position.hasContentDimensions) return true;
+    final list = position.context.storageContext
+        .findAncestorStateOfType<_MessageListViewState>();
+    if (list == null || !list.widget.listController.isAttached) return true;
+    final index = list._slotIndexById[slot.id];
+    if (index == null) return true;
+    final controller = list.widget.listController;
+    final leading = list._paintedLeadingOffset(index);
+    if (leading == null) {
+      // Bring the row into the viewport using the sliver's extent index.
+      // Its measured height and leading offset are available next frame.
+      controller.jumpToItem(
+        index: index,
+        scrollController: list.widget.scrollController,
+        alignment: slot.fraction,
+      );
+      return false;
+    }
+    final height = controller.extentForIndex(index).$1;
+    // Keep the exact offset when text is appended. If the message rewraps
+    // or becomes shorter than that offset, keep its reading point visible.
+    final useFraction =
+        slot.offset > 0 &&
+        (list.context.size?.width != slot.width ||
+            list._estimatedFontScale != slot.fontScale ||
+            list.widget.codeFontSize != slot.codeFontSize ||
+            slot.offset >= height);
+    final offset = useFraction ? slot.fraction * height : slot.offset;
+    final target = (leading + offset).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if ((target - position.pixels).abs() > 0.5) position.jumpTo(target);
+    return true;
+  }
 }
 
 /// Widget that displays the chat message list.
@@ -131,7 +227,7 @@ class MessageListView extends StatefulWidget {
     this.streamingContentNotifier,
     this.conversationFind,
     this.spotlightMessageId,
-    this.spotlightToken = 0,
+    this.spotlightOpacity = const AlwaysStoppedAnimation(0),
     this.removingSlotIds = const <String>{},
     this.onVersionChange,
     this.onRegenerateMessage,
@@ -142,6 +238,7 @@ class MessageListView extends StatefulWidget {
     this.onEditMessage,
     this.onDeleteMessage,
     this.onForkConversation,
+    this.onToggleFavorite,
     this.onSelectMessages,
     this.onSpeakMessage,
     this.suggestions = const <String>[],
@@ -154,15 +251,18 @@ class MessageListView extends StatefulWidget {
     this.buildPinnedStreamingIndicator,
     this.hasMoreBefore = false,
     this.isLoadingWindow = false,
+    this.canPageOnScroll,
     this.onLoadMoreBefore,
     this.hasMoreAfter = false,
     this.onLoadMoreAfter,
     this.onUserScrollIntent,
     this.chatFontScale = 1,
+    this.codeFontSize,
     this.collapseThinking = true,
     this.collapseThinkingSteps = false,
     this.showThinkingCards = true,
     this.showToolCards = true,
+    this.inlineChatImages = false,
     this.showProducedFiles = true,
     this.showToolResultSummary = false,
     this.hideToolResultImages = false,
@@ -172,6 +272,7 @@ class MessageListView extends StatefulWidget {
     this.showModelIcon = true,
     this.showUserAvatar = true,
     this.showTokenStats = false,
+    this.tokenFooterSettings,
     this.assistant,
   });
 
@@ -229,9 +330,8 @@ class MessageListView extends StatefulWidget {
   final String? spotlightMessageId;
   final ConversationFindController? conversationFind;
 
-  /// Incremented each time a new spotlight is triggered. Used as an animation key
-  /// so re-selecting the same message re-triggers the pulse.
-  final int spotlightToken;
+  /// Progress belongs to the jump, so remounting a row resumes the same fade.
+  final Animation<double> spotlightOpacity;
 
   /// Slots currently fading out ahead of their deletion. The slot data stays
   /// in [messages] until the removal animation completes.
@@ -247,6 +347,9 @@ class MessageListView extends StatefulWidget {
   final OnEditMessage? onEditMessage;
   final OnDeleteMessage? onDeleteMessage;
   final OnForkConversation? onForkConversation;
+
+  /// Stars or unstars an assistant reply; null when replies cannot be.
+  final ValueChanged<ChatMessage>? onToggleFavorite;
   final OnSelectMessages? onSelectMessages;
   final OnSpeakMessage? onSpeakMessage;
   final List<String> suggestions;
@@ -267,11 +370,13 @@ class MessageListView extends StatefulWidget {
   /// True only while a cold initial window load is in flight; fast-path cache
   /// hits resolve within one frame batch and never surface the skeleton.
   final bool isLoadingWindow;
+  final bool Function()? canPageOnScroll;
   final Future<bool> Function()? onLoadMoreBefore;
   final bool hasMoreAfter;
   final Future<bool> Function()? onLoadMoreAfter;
   final VoidCallback? onUserScrollIntent;
   final double chatFontScale;
+  final double? codeFontSize;
 
   /// Whether finished thinking blocks render collapsed (display setting).
   final bool collapseThinking;
@@ -286,6 +391,7 @@ class MessageListView extends StatefulWidget {
 
   /// Whether tool-use cards render in chat.
   final bool showToolCards;
+  final bool inlineChatImages;
 
   /// Whether the file summary below a reply occupies height.
   final bool showProducedFiles;
@@ -307,6 +413,15 @@ class MessageListView extends StatefulWidget {
   final bool showModelIcon;
   final bool showUserAvatar;
   final bool showTokenStats;
+
+  /// Offscreen replies may wrap differently after changing these preferences.
+  final ({
+    TokenFooterPlacement placement,
+    Set<TokenFooterItem> items,
+    bool wholeTurn,
+    bool useEnglish,
+  })?
+  tokenFooterSettings;
   final Assistant? assistant;
 
   @visibleForTesting
@@ -350,6 +465,7 @@ class _MessageListViewState extends State<MessageListView> {
 
   bool _historyLoadScheduled = false;
   bool _pointerDragInProgress = false;
+  int _dragRevision = 0;
   ScrollMetrics? _latestPointerDragMetrics;
   bool _userScrollActive = false;
   final ValueNotifier<bool> _deferStreamingMessageUpdates = ValueNotifier<bool>(
@@ -598,9 +714,6 @@ class _MessageListViewState extends State<MessageListView> {
   /// Characters scanned before a message's line density is extrapolated.
   static const int _estimateScanLimit = 8000;
 
-  /// Font size fenced code renders at, before scaling.
-  static const double _estimateCodeFontSize = 13.0;
-
   /// Longest message the thinking parser is run over.
   static const int _estimateParseLimit = 64000;
 
@@ -619,6 +732,7 @@ class _MessageListViewState extends State<MessageListView> {
     collapseThinkingSteps: false,
     showThinkingCards: true,
     showToolCards: true,
+    inlineChatImages: false,
     showToolResultSummary: false,
     hideToolResultImages: false,
     showBrowserPageCards: true,
@@ -838,9 +952,8 @@ class _MessageListViewState extends State<MessageListView> {
     // decides how many characters fit on a line.
     final charWidth = fontSize * (0.5 + 0.55 * _wideCharRatio(body));
     final charsPerLine = math.max(1.0, textWidth / charWidth);
-    // Code renders in a fixed 13px monospace face, so it wraps at a different
-    // column and stacks at a different row height than the body text.
-    final codeFontSize = _estimateCodeFontSize * fontScale;
+    // Monospace code wraps at a different column and row height.
+    final codeFontSize = settings.codeFontSize;
     final codeCharsPerLine = math.max(1.0, textWidth / (codeFontSize * 0.6));
     // An empty body still reports one wrapped line; skip it so a tools-only
     // assistant turn is chrome + cards, not chrome + a phantom text row.
@@ -947,6 +1060,7 @@ class _MessageListViewState extends State<MessageListView> {
           content: toolParts[i].content,
           metadata: toolParts[i].metadata,
           loading: toolParts[i].loading,
+          inputStreaming: toolParts[i].inputStreaming,
           memoToken: identityHashCode(toolParts[i]),
         ),
     ];
@@ -998,10 +1112,8 @@ class _MessageListViewState extends State<MessageListView> {
       partsArrivalOrdered: message.isStreaming,
       inlineThinkingExpanded: !settings.collapseThinking,
     );
-    bool isPending(TimelineToolRef tool) => _isPendingApproval(
-      conversationId: message.conversationId,
-      toolCallId: tool.providerId,
-    );
+    bool isPending(TimelineToolRef tool) =>
+        _pendingApproval(message, tool) != null;
     var extent = 0.0;
     var visibleBlockCount = 0;
     void addVisible(double height) {
@@ -1012,15 +1124,28 @@ class _MessageListViewState extends State<MessageListView> {
 
     final fontSize = 15.6 * fontScale;
     final lineHeight = fontSize * 1.5;
-    final codeFontSize = _estimateCodeFontSize * fontScale;
+    final codeFontSize = settings.codeFontSize;
     final codeCharsPerLine = math.max(1.0, textWidth / (codeFontSize * 0.6));
+    final generated = parts.whereType<ImagePart>().where(
+      (part) => part.generationItemId != null,
+    );
+    final placement = settings.inlineChatImages
+        ? ChatImagePlacement.resolve(
+            context,
+            message.id,
+            generated.toList(),
+            projected,
+            listen: false,
+          )
+        : null;
     for (final block in visibleAssistantTimeline(
       projected,
+      imageCallOrdinals: placement?.atCall.keys.toSet() ?? const {},
       showThinkingCards: settings.showThinkingCards,
       showToolCards: settings.showToolCards,
       isPendingApproval: isPending,
     )) {
-      if (block.isImage) {
+      if (block.isImage || block.imageCallOrdinal != null) {
         addVisible(
           estimateTimelineImageHeight(
             maxWidth: textWidth,
@@ -1049,11 +1174,12 @@ class _MessageListViewState extends State<MessageListView> {
       }
       if (!block.isThinking) continue;
       final collapsed = collapseTimelineSteps(
-        groupBrowserTimelineSteps(
-          block.thinkingSteps,
-          isPendingApproval: isPending,
-        ),
-        collapseThinkingSteps: settings.collapseThinkingSteps,
+        groupTimelineSteps(block.thinkingSteps, isPendingApproval: isPending),
+        collapseThinkingSteps:
+            settings.collapseThinkingSteps &&
+            !block.thinkingSteps.any(
+              (step) => step.tool != null && isPending(step.tool!),
+            ),
       );
       addVisible(
         _estimateVisibleThinkingHeight(
@@ -1061,7 +1187,7 @@ class _MessageListViewState extends State<MessageListView> {
             visibleSteps: collapsed.visibleSteps,
             hiddenCount: collapsed.hiddenCount,
           ),
-          conversationId: message.conversationId,
+          message: message,
           textWidth: textWidth,
           toolImageMaxWidth: toolImageMaxWidth,
           toolImageAspects: toolImageAspects,
@@ -1069,12 +1195,17 @@ class _MessageListViewState extends State<MessageListView> {
         ),
       );
     }
+    if (placement?.footer.isNotEmpty ?? generated.isNotEmpty) {
+      addVisible(
+        estimateTimelineImageHeight(maxWidth: textWidth, aspectRatio: null),
+      );
+    }
     return (extent: extent, fromParts: projected.fromParts);
   }
 
   double _estimateVisibleThinkingHeight(
     VisibleTimelineBlock visible, {
-    required String conversationId,
+    required ChatMessage message,
     required double textWidth,
     required double toolImageMaxWidth,
     required Map<String, double>? toolImageAspects,
@@ -1096,20 +1227,33 @@ class _MessageListViewState extends State<MessageListView> {
             (settings.showBrowserPageCards
                 ? estimateBrowserGroupBodyHeight(lite: step.browserLite)
                 : 0);
+      } else if (step.workspaceTools != null) {
+        extent += _estimateCollapsedCard;
       } else {
         final tool = step.tool!;
+        final approval = _pendingApproval(message, tool);
+        if (tool.toolName == LocalToolNames.appControl) {
+          extent += estimateAppControlStepExtent(
+            context,
+            data: tool.metadata?['appControl'] as Map?,
+            approval: approval,
+            showSummary: settings.showToolResultSummary,
+            bodyWidth: toolImageMaxWidth,
+            fontScale: fontScale,
+          );
+          continue;
+        }
         extent += _estimateCollapsedCard;
         extent += estimateToolExtraHeight(
           toolName: tool.toolName,
           arguments: tool.arguments,
           content: tool.content,
           metadata: tool.metadata,
+          loading: tool.loading,
+          inputStreaming: tool.inputStreaming,
           showToolResultSummary: settings.showToolResultSummary,
           hideToolResultImages: settings.hideToolResultImages,
-          pendingApproval: _isPendingApproval(
-            conversationId: conversationId,
-            toolCallId: tool.providerId,
-          ),
+          pendingApproval: approval != null,
           textWidth: textWidth,
           imageMaxWidth: toolImageMaxWidth,
           imageAspects: toolImageAspects,
@@ -1133,16 +1277,17 @@ class _MessageListViewState extends State<MessageListView> {
     );
   }
 
-  bool _isPendingApproval({
-    required String conversationId,
-    required String toolCallId,
-  }) {
-    return _approvalForEstimate?.pendingFor(
-          toolCallId: toolCallId,
-          conversationId: conversationId,
-        ) !=
-        null;
-  }
+  ToolApprovalRequest? _pendingApproval(
+    ChatMessage message,
+    TimelineToolRef tool,
+  ) => _approvalForEstimate?.pendingForRunningCall(
+    toolCallId: tool.providerId,
+    conversationId: message.conversationId,
+    toolName: tool.toolName,
+    loading:
+        tool.loading &&
+        (tool.toolName != LocalToolNames.appControl || message.isStreaming),
+  );
 
   double _estimateReasoningStepHeight(
     TimelineReasoningRef reasoning, {
@@ -1395,14 +1540,17 @@ class _MessageListViewState extends State<MessageListView> {
               .toList(),
         ) ||
         oldWidget.chatFontScale != widget.chatFontScale ||
+        oldWidget.codeFontSize != widget.codeFontSize ||
         oldWidget.selecting != widget.selecting ||
         oldWidget.showModelIcon != widget.showModelIcon ||
         oldWidget.showUserAvatar != widget.showUserAvatar ||
         oldWidget.showTokenStats != widget.showTokenStats ||
+        oldWidget.tokenFooterSettings != widget.tokenFooterSettings ||
         oldWidget.collapseThinking != widget.collapseThinking ||
         oldWidget.collapseThinkingSteps != widget.collapseThinkingSteps ||
         oldWidget.showThinkingCards != widget.showThinkingCards ||
         oldWidget.showToolCards != widget.showToolCards ||
+        oldWidget.inlineChatImages != widget.inlineChatImages ||
         oldWidget.showProducedFiles != widget.showProducedFiles ||
         oldWidget.showToolResultSummary != widget.showToolResultSummary ||
         oldWidget.hideToolResultImages != widget.hideToolResultImages ||
@@ -1709,6 +1857,7 @@ class _MessageListViewState extends State<MessageListView> {
         old.completionTokens != current.completionTokens ||
         old.cachedTokens != current.cachedTokens ||
         old.durationMs != current.durationMs ||
+        old.requestCount != current.requestCount ||
         old.firstResponseMs != current.firstResponseMs ||
         old.firstTokenMs != current.firstTokenMs ||
         _partsIdentityChanged(old.parts, current.parts);
@@ -1768,13 +1917,6 @@ class _MessageListViewState extends State<MessageListView> {
       defaultTargetPlatform == TargetPlatform.windows ||
       defaultTargetPlatform == TargetPlatform.linux;
 
-  ScrollViewKeyboardDismissBehavior get _keyboardDismissBehavior {
-    if (_isDesktopPlatform) {
-      return ScrollViewKeyboardDismissBehavior.manual;
-    }
-    return ScrollViewKeyboardDismissBehavior.onDrag;
-  }
-
   @override
   void dispose() {
     widget.streamingContentNotifier?.toolHeightEvents.removeListener(
@@ -1815,11 +1957,14 @@ class _MessageListViewState extends State<MessageListView> {
       collapseThinkingSteps: widget.collapseThinkingSteps,
       showThinkingCards: widget.showThinkingCards,
       showToolCards: widget.showToolCards,
+      inlineChatImages: widget.inlineChatImages,
       showToolResultSummary: widget.showToolResultSummary,
       hideToolResultImages: widget.hideToolResultImages,
       showBrowserPageCards: widget.showBrowserPageCards,
       collapsedCodeLines: widget.collapsedCodeLines,
       wrapCodeBlocks: widget.wrapCodeBlocks,
+      codeFontSize:
+          (widget.codeFontSize ?? 13 * widget.chatFontScale) * _systemTextScale,
       visualRegexSignature: _visualRegexEstimateSignature(widget.assistant),
       pendingApprovals: pendingApprovals,
     );
@@ -1832,6 +1977,7 @@ class _MessageListViewState extends State<MessageListView> {
     }
     final presentation = _MessagePresentation(
       chatFontScale: widget.chatFontScale,
+      codeFontSize: widget.codeFontSize,
       showModelIcon: widget.showModelIcon,
       showUserAvatar: widget.showUserAvatar,
       showTokenStats: widget.showTokenStats,
@@ -1873,7 +2019,8 @@ class _MessageListViewState extends State<MessageListView> {
                 itemCount: _effectiveRenderModels.isEmpty && _hasFooter
                     ? 1
                     : _effectiveRenderModels.length,
-                keyboardDismissBehavior: _keyboardDismissBehavior,
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.manual,
                 itemBuilder: (context, index) {
                   if (_effectiveRenderModels.isEmpty && _hasFooter) {
                     return widget.footer!;
@@ -1897,19 +2044,19 @@ class _MessageListViewState extends State<MessageListView> {
                     },
                     child: NotificationListener<ScrollNotification>(
                       onNotification: _handleScrollNotification,
-                      child: list,
+                      child: SelectionScrollScope(
+                        readDragRevision: _readDragRevision,
+                        handleViewportInsets: EdgeInsets.only(
+                          top: widget.topContentPadding,
+                          bottom: widget.bottomContentPadding,
+                        ),
+                        child: list,
+                      ),
                     ),
                   );
 
               final userScrollAwareList = Listener(
                 onPointerDown: (event) {
-                  // Keep copy shortcuts on a focused text selection when the
-                  // second click of a double-click reaches the list.
-                  if (_isDesktopPlatform &&
-                      !_keyboardFocusNode.hasFocus &&
-                      !GenUiControlPointer.contains(event)) {
-                    _keyboardFocusNode.requestFocus();
-                  }
                   if (event.buttons != 0 &&
                       event.buttons != kSecondaryMouseButton) {
                     _pointerDragInProgress = true;
@@ -1925,12 +2072,7 @@ class _MessageListViewState extends State<MessageListView> {
                     _schedulePointerScrollActivityCheck();
                   }
                 },
-                child: Focus(
-                  key: const ValueKey('timeline-keyboard-scroll-region'),
-                  focusNode: _keyboardFocusNode,
-                  onKeyEvent: _handleTimelineKeyEvent,
-                  child: historyList,
-                ),
+                child: _buildKeyboardScrollRegion(historyList),
               );
 
               return Stack(
@@ -1958,24 +2100,79 @@ class _MessageListViewState extends State<MessageListView> {
     );
   }
 
+  Widget _buildKeyboardScrollRegion(Widget child) {
+    final region = Focus(
+      key: const ValueKey('timeline-keyboard-scroll-region'),
+      focusNode: _keyboardFocusNode,
+      onKeyEvent: _handleTimelineKeyEvent,
+      child: child,
+    );
+    if (!_isDesktopPlatform) return region;
+
+    // The list's focus node sits above its scrollable. Let Flutter's
+    // ScrollAction use the same controller when the list itself has focus.
+    return PrimaryScrollController(
+      controller: widget.scrollController,
+      child: TapRegion(
+        // Run after the composer's outside tap. Don't take focus back from
+        // text selection on the second click of a double-click.
+        onTapInside: (event) {
+          if (!_keyboardFocusNode.hasFocus &&
+              !GenUiControlPointer.contains(event)) {
+            _keyboardFocusNode.requestFocus();
+          }
+        },
+        child: region,
+      ),
+    );
+  }
+
   KeyEventResult _handleTimelineKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    final paging =
+        key == LogicalKeyboardKey.pageUp || key == LogicalKeyboardKey.pageDown;
     if (key != LogicalKeyboardKey.arrowUp &&
         key != LogicalKeyboardKey.arrowDown &&
-        key != LogicalKeyboardKey.pageUp &&
-        key != LogicalKeyboardKey.pageDown &&
+        !paging &&
         key != LogicalKeyboardKey.home &&
         key != LogicalKeyboardKey.end) {
       return KeyEventResult.ignored;
+    }
+    if (paging &&
+        _isDesktopPlatform &&
+        !node.hasPrimaryFocus &&
+        event is KeyDownEvent &&
+        SingleActivator(key).accepts(event, HardwareKeyboard.instance)) {
+      _rememberListFocusForPaging();
     }
     widget.onUserScrollIntent?.call();
     return KeyEventResult.ignored;
   }
 
+  void _rememberListFocusForPaging() {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null || !_isSelectionFocus(focus)) return;
+    if (Scrollable.maybeOf(focus.context!)?.widget.controller !=
+        widget.scrollController) {
+      return;
+    }
+
+    // Flutter records focus history immediately but applies the last request
+    // in a microtask. Keep the reply's Shift-click anchor while it is mounted
+    // and return to the list instead of a card control when it is recycled.
+    _keyboardFocusNode.requestFocus();
+    focus.requestFocus();
+  }
+
   bool _handleScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null &&
+        !_isDesktopPlatform) {
+      _dismissKeyboardForScroll();
+    }
     if (notification.depth != 0) return false;
     if (notification.metrics.axis != Axis.vertical) return false;
     if (notification is ScrollUpdateNotification) {
@@ -2028,7 +2225,25 @@ class _MessageListViewState extends State<MessageListView> {
     return false;
   }
 
+  bool _isSelectionFocus(FocusNode focus) {
+    final selection = focus.context
+        ?.findAncestorStateOfType<SelectableRegionState>();
+    return selection?.widget.focusNode == focus;
+  }
+
+  void _dismissKeyboardForScroll() {
+    final scope = FocusScope.of(context, createDependency: false);
+    if (!scope.hasFocus || scope.hasPrimaryFocus) return;
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null) return;
+    // Flutter's on-drag behavior also unfocuses selectable text, clearing it.
+    if (!_isSelectionFocus(focus)) focus.unfocus();
+  }
+
+  int _readDragRevision() => _dragRevision;
+
   void _recordPointerDrag(ScrollMetrics metrics) {
+    _dragRevision++;
     _pointerDragInProgress = true;
     _latestPointerDragMetrics = metrics;
   }
@@ -2132,14 +2347,15 @@ class _MessageListViewState extends State<MessageListView> {
   }
 
   void _scheduleHistoryLoad({required Future<bool> Function() load}) {
+    if (widget.canPageOnScroll?.call() == false) return;
     _historyLoadScheduled = true;
-    _lastHistoryLoadAt = DateTime.now();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) {
+      if (!mounted || widget.canPageOnScroll?.call() == false) {
         _historyLoadScheduled = false;
         return;
       }
 
+      _lastHistoryLoadAt = DateTime.now();
       final loaded = await load();
       if (!mounted) {
         _historyLoadScheduled = false;
@@ -2260,14 +2476,10 @@ class _MessageListViewState extends State<MessageListView> {
                           .getInheritedWidgetOfExactType<MediaQuery>();
                       final baseData = baseMediaQuery?.data;
                       final data = baseData ?? MediaQuery.of(context);
-                      final textScale = data.textScaler.scale(1);
-                      return MediaQuery(
-                        // Keep chat font scaling without rebuilding on keyboard insets.
-                        data: data.copyWith(
-                          textScaler: TextScaler.linear(
-                            textScale * presentation.chatFontScale,
-                          ),
-                        ),
+                      return ChatTextScale(
+                        media: data,
+                        chatFontScale: presentation.chatFontScale,
+                        codeFontSize: presentation.codeFontSize,
                         child: message.role == 'assistant'
                             ? _buildStreamingMessageWidget(
                                 context,
@@ -2423,17 +2635,12 @@ class _MessageListViewState extends State<MessageListView> {
           if (widget.spotlightMessageId == message.id)
             Positioned.fill(
               child: IgnorePointer(
-                child: TweenAnimationBuilder<double>(
-                  key: ValueKey('spotlight-${widget.spotlightToken}'),
-                  tween: Tween<double>(begin: 1, end: 0),
-                  duration: const Duration(milliseconds: 1200),
-                  curve: Curves.easeOut,
-                  builder: (context, opacity, _) => DecoratedBox(
+                child: FadeTransition(
+                  opacity: widget.spotlightOpacity,
+                  child: const DecoratedBox(
                     decoration: BoxDecoration(
-                      color: const Color(
-                        0xFFFFA726,
-                      ).withValues(alpha: opacity * .30),
-                      borderRadius: BorderRadius.circular(4),
+                      color: Color(0x4DFFA726),
+                      borderRadius: BorderRadius.all(Radius.circular(4)),
                     ),
                   ),
                 ),
@@ -2575,6 +2782,11 @@ class _MessageListViewState extends State<MessageListView> {
     RetryStatus? retryStatus,
   }) {
     final currentIdx = availableVersions.indexOf(selectedVersion);
+    // A reply still being written has no settled version to return to.
+    final canFavorite =
+        widget.onToggleFavorite != null &&
+        message.role == 'assistant' &&
+        !message.isStreaming;
     return ChatMessageWidget(
       timelineStorage: _timelineStorage.putIfAbsent(
         message.id,
@@ -2668,6 +2880,9 @@ class _MessageListViewState extends State<MessageListView> {
               MessageVersionDeleteScope.current,
             )
           : null,
+      onToggleFavorite: canFavorite
+          ? () => widget.onToggleFavorite!(message)
+          : null,
       onMore: () async {
         final start = ContextHistory.fixedStart(widget.contextOperations);
         final action = await showMessageMoreSheet(
@@ -2675,11 +2890,29 @@ class _MessageListViewState extends State<MessageListView> {
           message,
           hasMultipleVersions: hasMultipleVersions,
           canCreateBranch: widget.onForkConversation != null,
+          canRegenerateSpeech:
+              widget.onSpeakMessage != null &&
+              message.role == 'assistant' &&
+              !message.isStreaming &&
+              context.read<TtsProvider>().showRegenerateSpeech &&
+              context.read<SettingsProvider>().selectedTtsService?.enabled ==
+                  true &&
+              message.content.trim().isNotEmpty,
           canSetContextStart:
               widget.onSetContextStart != null && !message.isStreaming,
           isContextStart: start?.anchorGroupId == ContextHistory.group(message),
+          favorite: canFavorite
+              ? context.read<MessageFavoritesProvider?>()?.isFavorite(
+                      message.id,
+                    ) ??
+                    false
+              : null,
         );
-        if (action == MessageMoreAction.setContextStart) {
+        if (action == MessageMoreAction.regenerateSpeech) {
+          if (mounted) widget.onSpeakMessage?.call(message, regenerate: true);
+        } else if (action == MessageMoreAction.toggleFavorite) {
+          widget.onToggleFavorite?.call(message);
+        } else if (action == MessageMoreAction.setContextStart) {
           widget.onSetContextStart?.call(message);
         } else if (action == MessageMoreAction.cancelContextStart) {
           if (start != null) widget.onUndoContextOperation?.call(start);
@@ -2798,11 +3031,13 @@ final class _EstimateSettings {
     required this.collapseThinkingSteps,
     required this.showThinkingCards,
     required this.showToolCards,
+    required this.inlineChatImages,
     required this.showToolResultSummary,
     required this.hideToolResultImages,
     required this.showBrowserPageCards,
     required this.collapsedCodeLines,
     required this.wrapCodeBlocks,
+    this.codeFontSize = 13,
     required this.visualRegexSignature,
     required this.pendingApprovals,
   });
@@ -2818,6 +3053,7 @@ final class _EstimateSettings {
 
   /// Whether tool-use cards contribute to estimated height.
   final bool showToolCards;
+  final bool inlineChatImages;
 
   /// Whether collapsed tool cards also show a short result summary.
   final bool showToolResultSummary;
@@ -2831,6 +3067,7 @@ final class _EstimateSettings {
 
   /// Whether code blocks wrap instead of scrolling horizontally.
   final bool wrapCodeBlocks;
+  final double codeFontSize;
 
   /// Identity of assistant visual-regex rules used by the estimate transform.
   final int visualRegexSignature;
@@ -2848,11 +3085,13 @@ final class _EstimateSettings {
       other.collapseThinkingSteps == collapseThinkingSteps &&
       other.showThinkingCards == showThinkingCards &&
       other.showToolCards == showToolCards &&
+      other.inlineChatImages == inlineChatImages &&
       other.showToolResultSummary == showToolResultSummary &&
       other.hideToolResultImages == hideToolResultImages &&
       other.showBrowserPageCards == showBrowserPageCards &&
       other.collapsedCodeLines == collapsedCodeLines &&
       other.wrapCodeBlocks == wrapCodeBlocks &&
+      other.codeFontSize == codeFontSize &&
       other.visualRegexSignature == visualRegexSignature &&
       listEquals(other.pendingApprovals, pendingApprovals);
 
@@ -2862,11 +3101,13 @@ final class _EstimateSettings {
     collapseThinkingSteps,
     showThinkingCards,
     showToolCards,
+    inlineChatImages,
     showToolResultSummary,
     hideToolResultImages,
     showBrowserPageCards,
     collapsedCodeLines,
     wrapCodeBlocks,
+    codeFontSize,
     visualRegexSignature,
     Object.hashAll(pendingApprovals),
   );
@@ -2900,6 +3141,7 @@ final class _ExtentEstimate {
 final class _MessagePresentation {
   const _MessagePresentation({
     required this.chatFontScale,
+    required this.codeFontSize,
     required this.showModelIcon,
     required this.showUserAvatar,
     required this.showTokenStats,
@@ -2907,6 +3149,7 @@ final class _MessagePresentation {
   });
 
   final double chatFontScale;
+  final double? codeFontSize;
   final bool showModelIcon;
   final bool showUserAvatar;
   final bool showTokenStats;

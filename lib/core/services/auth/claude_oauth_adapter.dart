@@ -1,6 +1,6 @@
 part of 'provider_oauth_adapter.dart';
 
-const _claudeAccountBetas = [
+const _claudeModelBetas = [
   'claude-code-20250219',
   'oauth-2025-04-20',
   'interleaved-thinking-2025-05-14',
@@ -12,8 +12,78 @@ const _claudeAccountBetas = [
   'extended-cache-ttl-2025-04-11',
 ];
 
+final _revokedBearer = RegExp(
+  r'\bOAuth token has been revoked\b',
+  caseSensitive: false,
+);
+
+Duration? _retryAfter(String? value) {
+  if (value == null) return null;
+  final seconds = double.tryParse(value);
+  if (seconds != null) {
+    if (!seconds.isFinite || seconds < 0 || seconds > 8640000000) return null;
+    return Duration(milliseconds: (seconds * 1000).ceil());
+  }
+  try {
+    return HttpDate.parse(value).difference(clock.now());
+  } on FormatException {
+    return null;
+  }
+}
+
+/// A resource refused the access token. The refresh grant can still be used.
+class ClaudeOAuthBearerRejected extends ProviderOAuthException {
+  ClaudeOAuthBearerRejected(ProviderOAuthException error)
+    : super(
+        error.kind,
+        statusCode: error.statusCode,
+        code: error.code,
+        message: error.message,
+      );
+}
+
 /// OMP 6f2c14b3: rules/auth/anthropic.kdl and registry/oauth/anthropic.ts.
 class ClaudeOAuthAdapter extends ProviderOAuthAdapter {
+  // The service shares this adapter across Claude /usage probes only. No
+  // credentials or account reports live here, and no timer keeps it alive.
+  DateTime? _nextUsageAt;
+
+  void checkUsageLimit() {
+    if (_nextUsageAt?.isAfter(clock.now()) == true) {
+      throw const ProviderOAuthException(
+        ProviderOAuthFailure.usageUnavailable,
+        statusCode: 429,
+      );
+    }
+  }
+
+  static bool isRevokedBearer(Object? errorBody) {
+    final message = errorBody is Map
+        ? oauthString(oauthMap(errorBody['error'])['message']) ??
+              oauthString(errorBody['message']) ??
+              oauthString(errorBody['error'])
+        : oauthString(errorBody);
+    return message != null && _revokedBearer.hasMatch(message);
+  }
+
+  ProviderOAuthException _resourceFailure(
+    OAuthWireResponse response,
+    ProviderOAuthCredentials credentials,
+  ) {
+    final failure = _requestFailure(
+      response,
+      credentials,
+      loginRequired: false,
+      textMessage: response.errorText,
+    );
+    if (response.status == 401 ||
+        response.status == 403 &&
+            isRevokedBearer(response.errorText ?? response.data)) {
+      return ClaudeOAuthBearerRejected(failure);
+    }
+    return failure;
+  }
+
   @override
   OAuthProvider get provider => OAuthProvider.claude;
 
@@ -248,28 +318,41 @@ class ClaudeOAuthAdapter extends ProviderOAuthAdapter {
     OAuthWire wire,
     ProviderOAuthCredentials stored,
   ) => oauthAtStage(ProviderOAuthStage.refreshToken, () async {
-    final response = await wire.request(
-      provider.tokenEndpoint,
-      json: {
-        'grant_type': 'refresh_token',
-        'client_id': provider.clientId,
-        'refresh_token': stored.refreshToken,
-      },
-      headers: {
-        'anthropic-beta': 'oauth-2025-04-20',
-        'User-Agent':
-            'anthropic-sdk-typescript/$claudeCodeSdkVersion userOAuthProvider',
-      },
-    );
+    // OMP v19.2.0 anthropic.kdl uses a separate endpoint and scopes for renewal.
+    Future<OAuthWireResponse> exchange({required bool withScope}) =>
+        wire.request(
+          'https://platform.claude.com/v1/oauth/token',
+          json: {
+            'grant_type': 'refresh_token',
+            'client_id': provider.clientId,
+            'refresh_token': stored.refreshToken,
+            if (withScope)
+              'scope':
+                  'user:profile user:inference user:sessions:claude_code '
+                  'user:mcp_servers user:file_upload user:plugins',
+          },
+          headers: const {
+            'Accept': 'application/json, text/plain, */*',
+            'User-Agent': 'axios/1.15.2',
+          },
+        );
+    var response = await exchange(withScope: true);
+    if (response.status == 400 &&
+        _claudeOAuthError(response) == 'invalid_scope') {
+      // Omitting scope renews only the permissions the old grant already has.
+      response = await exchange(withScope: false);
+    }
     if (!response.ok) {
-      final failure = _requestFailure(response, stored);
-      throw ProviderOAuthException(
-        response.status == 401 || response.data['error'] == 'invalid_grant'
-            ? ProviderOAuthFailure.loginRequired
-            : failure.kind,
-        statusCode: response.status,
-        code: failure.code,
-        message: failure.message,
+      final description =
+          response.data['error_description'] ??
+          oauthMap(response.data['error'])['error_description'];
+      throw _requestFailure(
+        response,
+        stored,
+        loginRequired:
+            (response.status == 400 || response.status == 401) &&
+            _claudeOAuthError(response) == 'invalid_grant' &&
+            description != 'account_on_hold',
       );
     }
     return _identity(
@@ -299,11 +382,13 @@ class ClaudeOAuthAdapter extends ProviderOAuthAdapter {
         headers: {
           'Authorization': 'Bearer ${credentials.accessToken}',
           'anthropic-version': '2023-06-01',
-          'anthropic-beta': _claudeAccountBetas.join(','),
+          'anthropic-beta': _claudeModelBetas.join(','),
           'anthropic-dangerous-direct-browser-access': 'true',
         },
       );
-      if (!response.ok) throw _requestFailure(response, credentials);
+      if (!response.ok) {
+        throw _resourceFailure(response, credentials);
+      }
       final result = response.data;
       if (result['data'] is! List) {
         throw const ProviderOAuthException(
@@ -329,33 +414,49 @@ class ClaudeOAuthAdapter extends ProviderOAuthAdapter {
   @override
   Future<ProviderUsageSnapshot> usage(
     OAuthWire wire,
-    ProviderOAuthCredentials credentials,
-  ) async {
+    ProviderOAuthCredentials credentials, {
+    ProviderUsageSnapshot? previous,
+  }) async {
+    final headers = {
+      'Authorization': 'Bearer ${credentials.accessToken}',
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Encoding': 'gzip',
+      'Content-Type': 'application/json',
+      'User-Agent': 'claude-cli/$claudeCodeVersion (external, cli)',
+      'anthropic-beta': claudeOAuthBeta,
+    };
     for (var attempt = 0; ; attempt++) {
-      String? retryAfter;
+      // A different account may have been throttled during refresh/backoff.
+      checkUsageLimit();
+      Duration? retryAfter;
       try {
         final response = await wire.request(
           'https://api.anthropic.com/api/oauth/usage',
-          headers: {
-            'Authorization': 'Bearer ${credentials.accessToken}',
-            'Accept': 'application/json, text/plain, */*',
-            'Accept-Encoding': 'gzip',
-            'Content-Type': 'application/json',
-            'User-Agent': 'claude-cli/$claudeCodeVersion (external, cli)',
-            'anthropic-beta': _claudeAccountBetas.join(','),
-          },
+          headers: headers,
         );
         if (!response.ok) {
+          retryAfter = _retryAfter(response.headers['retry-after']);
+          if (response.status == 429) {
+            final next = clock.now().add(
+              retryAfter ?? const Duration(minutes: 1),
+            );
+            if (_nextUsageAt == null || next.isAfter(_nextUsageAt!)) {
+              _nextUsageAt = next;
+            }
+          }
           final retryable =
               response.status == 408 ||
               response.status >= 500 && response.status != 501;
           if (!retryable || attempt == 2) {
-            throw _requestFailure(response, credentials);
+            throw _resourceFailure(response, credentials);
           }
-          retryAfter = response.headers['retry-after'];
         } else {
           final usage = parseClaudeOAuthUsage(response.data);
-          if (usage.hasData || attempt == 2) return usage;
+          if (usage.hasData) {
+            final plan = await _profilePlan(wire, headers, previous?.plan);
+            return plan == null ? usage : usage.withPlan(plan);
+          }
+          if (attempt == 2) return usage;
         }
       } on ProviderOAuthException catch (error) {
         if (attempt == 2 ||
@@ -366,26 +467,53 @@ class ClaudeOAuthAdapter extends ProviderOAuthAdapter {
           rethrow;
         }
       }
-      // OMP retries transient failures three times, but never 429. Respect
-      // Retry-After so repeated manual refreshes do not deepen a throttle.
-      var delay = Duration(milliseconds: 500 * (1 << attempt));
-      if (retryAfter != null) {
-        final seconds = double.tryParse(retryAfter);
-        Duration? requested;
-        if (seconds != null && seconds.isFinite) {
-          requested = Duration(milliseconds: (seconds * 1000).round());
-        } else {
-          try {
-            requested = HttpDate.parse(retryAfter).difference(DateTime.now());
-          } on FormatException {
-            // An invalid Retry-After keeps the exponential backoff.
-          }
-        }
-        if (requested != null && requested > delay) delay = requested;
-      }
-      await Future<void>.delayed(delay);
+      final backoff = Duration(milliseconds: 500 * (1 << attempt));
+      await Future<void>.delayed(
+        retryAfter != null && retryAfter > backoff ? retryAfter : backoff,
+      );
     }
   }
+
+  Future<String?> _profilePlan(
+    OAuthWire wire,
+    Map<String, String> headers,
+    String? previousPlan,
+  ) async {
+    try {
+      final response = await wire.request(
+        'https://api.anthropic.com/api/oauth/profile',
+        headers: headers,
+        timeout: const Duration(seconds: 5),
+      );
+      if (!response.ok) return previousPlan;
+      final organization = oauthMap(response.data['organization']);
+      final type = oauthString(organization['organization_type']);
+      if (type == null) return previousPlan;
+      final plan = switch (type.toLowerCase()) {
+        'claude_team' => 'Team',
+        'claude_max' => 'Max',
+        'claude_pro' => 'Pro',
+        'claude_enterprise' => 'Enterprise',
+        _ => null,
+      };
+      if (plan == null) return null;
+      // Team premium seats share the Max rate-limit tier.
+      final tier =
+          oauthString(organization['rate_limit_tier'])?.toLowerCase() ?? '';
+      final multiplier = RegExp(
+        r'(?:^|_)max_(\d+x)(?:_|$)',
+      ).firstMatch(tier)?.group(1);
+      return multiplier == null ? plan : '$plan $multiplier';
+    } on ProviderOAuthException {
+      // The optional profile must not invalidate a successful quota check.
+      return previousPlan;
+    }
+  }
+}
+
+String? _claudeOAuthError(OAuthWireResponse response) {
+  final error = response.data['error'];
+  return oauthString(error) ?? oauthString(oauthMap(error)['type']);
 }
 
 String? _claudeAuthorizationCode(String input, String expectedState) {

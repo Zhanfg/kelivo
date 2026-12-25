@@ -11,25 +11,29 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:val_latex_flutter/val_latex_flutter.dart' as stix;
 
 import '../../support/business_test_harness.dart';
 import '../../support/markdown_render_helpers.dart';
 
-Widget _harness(Widget child, ValueChanged<SelectedContent?> onSelection) =>
-    ChangeNotifierProvider(
-      create: (_) => SettingsProvider(createBusinessTestPreferences()),
-      child: MaterialApp(
-        locale: const Locale('en'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: onSelection,
-            child: Align(alignment: Alignment.topLeft, child: child),
-          ),
-        ),
+Widget _harness(
+  Widget child,
+  ValueChanged<SelectedContent?> onSelection, {
+  SettingsProvider? settings,
+}) => ChangeNotifierProvider(
+  create: (_) => settings ?? SettingsProvider(createBusinessTestPreferences()),
+  child: MaterialApp(
+    locale: const Locale('en'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(
+      body: SelectionArea(
+        onSelectionChanged: onSelection,
+        child: Align(alignment: Alignment.topLeft, child: child),
       ),
-    );
+    ),
+  ),
+);
 
 SelectableRegionState _region(WidgetTester tester) =>
     tester.state<SelectableRegionState>(find.byType(SelectableRegion));
@@ -68,6 +72,149 @@ Future<void> _drag(
 }
 
 void main() {
+  testWidgets('STIX renders upright text and keeps styled and mixed runs', (
+    tester,
+  ) async {
+    final settings = (await tester.runAsync(() async {
+      final settings = SettingsProvider(createBusinessTestPreferences());
+      await settings.loaded;
+      await settings.setChatMathFont(ChatMathFont.stixTwo);
+      return settings;
+    }))!;
+    const source = r'''$\text{Mass } m = 5\ \text{kg}\ \text{中文 English 123 混排}$
+
+\[
+\text{K}\textbf{K}\textit{K}\textsf{K}\texttt{K}
+\]''';
+    await tester.pumpWidget(
+      _harness(
+        const MarkdownWithCodeHighlight(
+          text: source,
+          baseStyle: TextStyle(fontFamily: 'ChatBody'),
+        ),
+        (_) {},
+        settings: settings,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final renders = tester.allRenderObjects
+        .whereType<stix.RenderMath>()
+        .toSet();
+    expect(renders, hasLength(2));
+    final inline = renders.singleWhere(
+      (r) => r.result!.source.original.contains('Mass'),
+    );
+    final display = renders.singleWhere((r) => r != inline);
+    final fonts = inline.painter.shaper.fonts;
+    expect(fonts.fallback, contains('ChatBody'));
+    expect(fonts.roman, display.painter.shaper.fonts.roman);
+    expect(
+      inline.mathLayout.items.whereType<stix.TextItem>().map((t) => t.text),
+      ['Mass ', 'kg', '中文 English 123 混排'],
+    );
+
+    final labels = display.mathLayout.items.whereType<stix.TextItem>().toList();
+    final math = stix.MathFont.stixTwo;
+    final upright = math.metrics(math.glyph('K'.codeUnitAt(0))).advance;
+    expect(labels.first.width, closeTo(upright, 1e-5));
+    expect(labels[1].font.bold, isTrue);
+    expect(labels[2].font.italic, isTrue);
+    expect(labels[1].width, isNot(closeTo(upright, 1e-5)));
+    expect(labels[2].width, isNot(closeTo(upright, 1e-5)));
+    expect(
+      fonts.styleFor(labels[3].font, 16).fontFamily,
+      stix.MathTextFonts.latinModern.sans,
+    );
+    expect(
+      fonts.styleFor(labels[4].font, 16).fontFamily,
+      stix.MathTextFonts.latinModern.mono,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('switching chat math fonts preserves all formula sources', (
+    tester,
+  ) async {
+    const source = r'''Before **\(x_i+\text{rate}\)**
+
+\[
+\sum_{i=1}^{n} x_i
+\]
+
+~~~math
+\frac{x}{2}
+~~~
+''';
+    String? selected;
+    final settings = (await tester.runAsync(() async {
+      final settings = SettingsProvider(createBusinessTestPreferences());
+      await settings.loaded;
+      return settings;
+    }))!;
+    await tester.pumpWidget(
+      _harness(
+        const MarkdownWithCodeHighlight(text: source),
+        (content) => selected = content?.plainText,
+        settings: settings,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Math), findsNWidgets(3));
+    _region(tester).selectAll(SelectionChangedCause.keyboard);
+    await tester.pumpAndSettle();
+    final original = selected;
+    expect(original, contains(r'\frac{x}{2}'));
+    _region(tester).clearSelection();
+    await tester.runAsync(() => settings.setChatMathFont(ChatMathFont.stixTwo));
+    await tester.pumpAndSettle();
+    expect(find.byType(Math), findsNothing);
+    final renders = tester.allRenderObjects
+        .whereType<stix.RenderMath>()
+        .toSet();
+    expect(
+      renders.map((render) => render.result!.source.original.trim()),
+      unorderedEquals([
+        r'x_i+\text{rate}',
+        r'\sum_{i=1}^{n} x_i',
+        r'\frac{x}{2}',
+      ]),
+    );
+    expect(renders.map((render) => render.painter).toSet(), hasLength(3));
+    for (final render in renders) {
+      final bold = render.result?.source.original == r'x_i+\text{rate}';
+      expect(render.bold, bold);
+      if (bold) {
+        final word = render.mathLayout.items
+            .whereType<stix.TextItem>()
+            .singleWhere((item) => item.text == 'rate');
+        expect(word.font.bold, isTrue);
+        expect(
+          word.width,
+          closeTo(
+            render.painter.shaper.shape(word.text, word.font).width * word.size,
+            1e-6,
+          ),
+        );
+      }
+      final glyphs = render.mathLayout.items.whereType<stix.GlyphItem>();
+      expect(glyphs, isNotEmpty);
+      expect(
+        glyphs.map((glyph) => glyph.font),
+        everyElement(same(stix.MathFont.stixTwo)),
+      );
+    }
+    _region(tester).selectAll(SelectionChangedCause.keyboard);
+    await tester.pumpAndSettle();
+    expect(selected, original);
+    await tester.runAsync(
+      () => settings.setChatMathFont(ChatMathFont.standard),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Math), findsNWidgets(3));
+    expect(tester.allRenderObjects.whereType<stix.RenderMath>(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final source in [r'Before $a+b$ After', r'Before \(a+b\) After']) {
     testWidgets('inline formula joins forward and reverse selection: $source', (
       tester,

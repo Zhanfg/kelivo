@@ -1,11 +1,29 @@
+import '../model_spec/model_defaults_guesser.dart';
+import 'builtin_tools.dart' show BuiltInToolNames;
+
 final _geminiGeneration = RegExp(r'gemini-(\d+)', caseSensitive: false);
 
 /// Gemini 3+ (AI Studio + Vertex) allows built-in tools to coexist with
 /// `functionDeclarations`. Earlier generations mutually exclude them.
 bool supportsMixedBuiltInAndFunctionTools(String upstreamModelId) {
   final generation = _geminiGeneration.firstMatch(upstreamModelId)?.group(1);
-  return generation != null && int.parse(generation) >= 3;
+  return generation != null
+      ? int.parse(generation) >= 3
+      : ModelDefaultsGuesser.isGeminiHelium(upstreamModelId);
 }
+
+bool allowsGeminiFunctionDeclarations(
+  Set<String> builtIns, {
+  required bool allowCoexistence,
+}) =>
+    allowCoexistence ||
+    !builtIns.any(
+      const {
+        BuiltInToolNames.codeExecution,
+        BuiltInToolNames.search,
+        BuiltInToolNames.urlContext,
+      }.contains,
+    );
 
 bool shouldAttachGeminiFunctionCallingConfig(List<Map<String, dynamic>> tools) {
   for (final tool in tools) {

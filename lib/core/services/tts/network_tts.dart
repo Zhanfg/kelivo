@@ -8,9 +8,13 @@ import 'package:uuid/uuid.dart';
 
 import '../network/deepseek_endpoint.dart';
 
+part 'volcengine_tts.dart';
+
 enum NetworkTtsKind {
+  openaiRealtime,
   openai,
   deepseek,
+  volcengine,
   gemini,
   azure,
   minimax,
@@ -26,10 +30,14 @@ enum NetworkTtsKind {
 
 String networkTtsKindDisplayName(NetworkTtsKind k) {
   switch (k) {
+    case NetworkTtsKind.openaiRealtime:
+      return 'OpenAI Realtime';
     case NetworkTtsKind.openai:
-      return 'OpenAI';
+      return 'OpenAI Compatible';
     case NetworkTtsKind.deepseek:
       return 'DeepSeek';
+    case NetworkTtsKind.volcengine:
+      return 'Volcengine';
     case NetworkTtsKind.gemini:
       return 'Gemini';
     case NetworkTtsKind.azure:
@@ -63,6 +71,18 @@ bool isValidAzureTtsEndpoint(String value) {
       (uri.scheme == 'http' || uri.scheme == 'https');
 }
 
+bool isValidOpenAiRealtimeTtsEndpoint(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return false;
+  final uri = Uri.tryParse(trimmed);
+  return uri != null &&
+      uri.hasAuthority &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty &&
+      !uri.hasFragment &&
+      (uri.scheme == 'ws' || uri.scheme == 'wss');
+}
+
 /// Migrates retired MiMo TTS model ids. `mimo-v2-tts` is no longer served.
 String migrateMimoTtsModel(String? raw) {
   final model = (raw ?? '').trim();
@@ -91,15 +111,23 @@ abstract class TtsServiceOptions {
     final name = (json['name'] ?? '').toString();
     final id = (json['id'] ?? '').toString();
     switch (type) {
-      case 'openai':
-        return OpenAiTtsOptions(
+      case 'openai_realtime':
+      case 'openaiRealtime':
+      case 'openAiRealtime':
+        final websocketUrl = (json['websocketUrl'] ?? '').toString().trim();
+        final model = (json['model'] ?? '').toString().trim();
+        final voice = (json['voice'] ?? '').toString().trim();
+        return OpenAiRealtimeTtsOptions(
           id: id.isEmpty ? null : id,
           enabled: enabled,
-          name: name.isEmpty ? 'OpenAI TTS' : name,
+          name: name.isEmpty ? 'OpenAI Realtime' : name,
           apiKey: (json['apiKey'] ?? '').toString(),
-          baseUrl: (json['baseUrl'] ?? 'https://api.openai.com/v1').toString(),
-          model: (json['model'] ?? 'gpt-4o-mini-tts').toString(),
-          voice: (json['voice'] ?? 'alloy').toString(),
+          websocketUrl: websocketUrl.isEmpty
+              ? OpenAiRealtimeTtsOptions.defaultWebsocketUrl
+              : websocketUrl,
+          model: model.isEmpty ? OpenAiRealtimeTtsOptions.defaultModel : model,
+          voice: voice.isEmpty ? OpenAiRealtimeTtsOptions.defaultVoice : voice,
+          instruction: (json['instruction'] ?? '').toString(),
         );
       case 'deepseek':
         return DeepSeekTtsOptions(
@@ -112,18 +140,31 @@ abstract class TtsServiceOptions {
           voiceId: (json['voiceId'] ?? DeepSeekTtsOptions.defaultVoiceId)
               .toString(),
         );
+      case 'volcengine':
+        return VolcengineTtsOptions(
+          id: id.isEmpty ? null : id,
+          enabled: enabled,
+          name: name.isEmpty ? 'Volcengine' : name,
+          apiKey: (json['apiKey'] ?? '').toString(),
+          baseUrl: (json['baseUrl'] ?? '').toString(),
+          model:
+              VolcengineTtsModel.byId(json['model']?.toString()) ??
+              VolcengineTtsModel.v3,
+          voiceId: (json['voiceId'] ?? '').toString(),
+        );
       case 'gemini':
+        final baseUrl = (json['baseUrl'] ?? GeminiTtsOptions.defaultBaseUrl)
+            .toString();
+        // A gateway profile without a model previously used the 3.1 preview.
+        final model = (json['model'] ?? GeminiTtsOptions._previousDefaultModel)
+            .toString();
         return GeminiTtsOptions(
           id: id.isEmpty ? null : id,
           enabled: enabled,
           name: name.isEmpty ? 'Gemini TTS' : name,
           apiKey: (json['apiKey'] ?? '').toString(),
-          baseUrl:
-              (json['baseUrl'] ??
-                      'https://generativelanguage.googleapis.com/v1beta')
-                  .toString(),
-          // New configs default to 3.1; existing persisted model strings are kept.
-          model: (json['model'] ?? 'gemini-3.1-flash-tts-preview').toString(),
+          baseUrl: baseUrl,
+          model: model,
           voiceName: (json['voiceName'] ?? 'Kore').toString(),
         );
       case 'azure':
@@ -267,19 +308,66 @@ abstract class TtsServiceOptions {
           sampleRate: _toInt(json['sampleRate'], 44100),
           latency: (json['latency'] ?? 'normal').toString(),
         );
+      case 'openai_compatible':
+      case 'openai':
       default:
-        // Fallback to OpenAI shape to avoid crash if kind missing
+        final baseUrl = (json['baseUrl'] ?? OpenAiTtsOptions.defaultBaseUrl)
+            .toString();
+        final apiKey = (json['apiKey'] ?? '').toString();
+        final voice = (json['voice'] ?? 'alloy').toString();
+        final model =
+            (json['model'] ??
+                    (type == 'openai_compatible'
+                        ? OpenAiTtsOptions.defaultModel
+                        : 'gpt-4o-mini-tts'))
+                .toString();
+        // The original OpenAI service also served third-party Speech endpoints.
+        if ((type == 'openai' || type.isEmpty) &&
+            _isRetiringOpenAiSpeechService(baseUrl, model)) {
+          return OpenAiRealtimeTtsOptions(
+            id: id.isEmpty ? null : id,
+            enabled: enabled,
+            name: name.isEmpty ? 'OpenAI Realtime' : name,
+            apiKey: apiKey,
+            voice: switch (voice.trim()) {
+              '' ||
+              'fable' ||
+              'nova' ||
+              'onyx' => OpenAiRealtimeTtsOptions.defaultVoice,
+              final voice => voice,
+            },
+          );
+        }
         return OpenAiTtsOptions(
           id: id.isEmpty ? null : id,
           enabled: enabled,
-          name: name.isEmpty ? 'OpenAI TTS' : name,
-          apiKey: (json['apiKey'] ?? '').toString(),
-          baseUrl: (json['baseUrl'] ?? 'https://api.openai.com/v1').toString(),
-          model: (json['model'] ?? 'gpt-4o-mini-tts').toString(),
-          voice: (json['voice'] ?? 'alloy').toString(),
+          name: name.isEmpty ? 'OpenAI Compatible' : name,
+          apiKey: apiKey,
+          baseUrl: baseUrl,
+          model: model,
+          voice: voice,
         );
     }
   }
+}
+
+bool _matchesTtsEndpoint(String baseUrl, String officialBaseUrl) {
+  final endpoint = Uri.tryParse(baseUrl.trim())?.toString();
+  return endpoint == officialBaseUrl || endpoint == '$officialBaseUrl/';
+}
+
+bool _isRetiringOpenAiSpeechService(String baseUrl, String model) {
+  if (!_matchesTtsEndpoint(baseUrl, OpenAiTtsOptions.defaultBaseUrl)) {
+    return false;
+  }
+  return const {
+    '',
+    'tts-1',
+    'tts-1-hd',
+    'gpt-4o-mini-tts',
+    'gpt-4o-mini-tts-2025-03-20',
+    'gpt-4o-mini-tts-2025-12-15',
+  }.contains(model.trim());
 }
 
 double _toDouble(dynamic v, double def) {
@@ -299,7 +387,46 @@ int _toInt(dynamic v, int def) {
   return int.tryParse(v.toString()) ?? def;
 }
 
+class OpenAiRealtimeTtsOptions extends TtsServiceOptions {
+  static const defaultWebsocketUrl = 'wss://api.openai.com/v1/realtime';
+  static const defaultModel = 'gpt-realtime-2.1-mini';
+  static const defaultVoice = 'alloy';
+
+  final String apiKey;
+  final String websocketUrl;
+  final String model;
+  final String voice;
+  final String instruction;
+
+  OpenAiRealtimeTtsOptions({
+    super.id,
+    required super.enabled,
+    required super.name,
+    required this.apiKey,
+    this.websocketUrl = defaultWebsocketUrl,
+    this.model = defaultModel,
+    this.voice = defaultVoice,
+    this.instruction = '',
+  }) : super(kind: NetworkTtsKind.openaiRealtime);
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'enabled': enabled,
+    'name': name,
+    'kind': 'openai_realtime',
+    'apiKey': apiKey,
+    'websocketUrl': websocketUrl,
+    'model': model,
+    'voice': voice,
+    'instruction': instruction,
+  };
+}
+
 class OpenAiTtsOptions extends TtsServiceOptions {
+  static const defaultBaseUrl = 'https://api.openai.com/v1';
+  static const defaultModel = 'tts-1';
+
   final String apiKey;
   final String baseUrl;
   final String model;
@@ -319,7 +446,7 @@ class OpenAiTtsOptions extends TtsServiceOptions {
     'id': id,
     'enabled': enabled,
     'name': name,
-    'kind': 'openai',
+    'kind': 'openai_compatible',
     'apiKey': apiKey,
     'baseUrl': baseUrl,
     'model': model,
@@ -358,6 +485,16 @@ class DeepSeekTtsOptions extends TtsServiceOptions {
 }
 
 class GeminiTtsOptions extends TtsServiceOptions {
+  static const defaultBaseUrl =
+      'https://generativelanguage.googleapis.com/v1beta';
+  static const defaultModel = 'gemini-3.8-flash-lite-tts';
+  static const _previousDefaultModel = 'gemini-3.1-flash-tts-preview';
+  static const _retiredModels = {
+    _previousDefaultModel,
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-pro-preview-tts',
+  };
+
   final String apiKey;
   final String baseUrl;
   final String model;
@@ -368,9 +505,14 @@ class GeminiTtsOptions extends TtsServiceOptions {
     required super.name,
     required this.apiKey,
     required this.baseUrl,
-    required this.model,
+    required String model,
     required this.voiceName,
-  }) : super(kind: NetworkTtsKind.gemini);
+  }) : model =
+           _retiredModels.contains(model) &&
+               _matchesTtsEndpoint(baseUrl, defaultBaseUrl)
+           ? defaultModel
+           : model,
+       super(kind: NetworkTtsKind.gemini);
 
   @override
   Map<String, dynamic> toJson() => {
@@ -827,7 +969,68 @@ const Map<String, List<int>> fishAudioSampleRates = <String, List<int>>{
 int networkTtsMaxCharsPerRequest(TtsServiceOptions options) =>
     options is GroqTtsOptions ? GroqTtsOptions.maxCharsPerRequest : 220;
 
-typedef QwenAudioWebSocketConnector =
+const _httpSpeechTimeout = Duration(minutes: 2);
+const _azureRetryStatuses = {429, 502, 503};
+
+class TtsHttpException extends HttpException {
+  TtsHttpException(http.BaseResponse response, super.message)
+    : statusCode = response.statusCode,
+      retryAfter = _retryAfterDelay(response.headers['retry-after']);
+
+  const TtsHttpException.connection(super.message)
+    : statusCode = null,
+      retryAfter = null;
+
+  final int? statusCode;
+  final Duration? retryAfter;
+}
+
+Future<void> _checkTtsResponse(
+  http.StreamedResponse response,
+  String provider,
+) async {
+  if (response.statusCode >= 200 && response.statusCode < 300) return;
+  final body = await response.stream.bytesToString(
+    const Utf8Codec(allowMalformed: true),
+  );
+  throw TtsHttpException(
+    response,
+    '$provider TTS failed: ${response.statusCode} ${response.reasonPhrase} $body',
+  );
+}
+
+int? networkTtsHttpStatus(Object error) => switch (error) {
+  TtsHttpException() => error.statusCode,
+  WebSocketException() => error.httpStatusCode,
+  _ => null,
+};
+
+/// Only retry a requested playback chunk. Never infer an HTTP status from
+/// provider messages, which may also include the input text.
+Duration? networkTtsRetryDelay(NetworkTtsKind kind, Object error, int attempt) {
+  const delays = [Duration(milliseconds: 300), Duration(seconds: 1)];
+  if (attempt >= delays.length) return null;
+  final status = networkTtsHttpStatus(error);
+  if (status != null) {
+    if (!const {408, 429, 500, 502, 503, 504}.contains(status)) return null;
+    // Azure already retries these responses inside its abortable request.
+    if (kind == NetworkTtsKind.azure && _azureRetryStatuses.contains(status)) {
+      return null;
+    }
+  } else if (error is http.RequestAbortedException ||
+      error is! TimeoutException &&
+          error is! SocketException &&
+          error is! http.ClientException &&
+          error is! TtsHttpException) {
+    return null;
+  }
+  final delay = error is TtsHttpException ? error.retryAfter : null;
+  // Avoid blocking the queue or retrying earlier than the server allows.
+  if (delay == null || delay < delays[attempt]) return delays[attempt];
+  return delay <= const Duration(seconds: 5) ? delay : null;
+}
+
+typedef TtsWebSocketConnector =
     Future<WebSocket> Function(String url, {Map<String, dynamic>? headers});
 
 class NetworkTtsService {
@@ -836,11 +1039,18 @@ class NetworkTtsService {
     required String text,
     http.Client? client,
     FutureOr<bool> Function()? cancelled,
-    QwenAudioWebSocketConnector? qwenAudioWebSocketConnector,
+    TtsWebSocketConnector? webSocketConnector,
   }) async {
     final c = client ?? http.Client();
-    try {
+    Future<NetworkTtsResult> request() async {
       switch (options.kind) {
+        case NetworkTtsKind.openaiRealtime:
+          return await _openAiRealtimeSpeech(
+            options as OpenAiRealtimeTtsOptions,
+            text,
+            cancelled,
+            webSocketConnector,
+          );
         case NetworkTtsKind.openai:
           return await _openAiSpeech(
             options as OpenAiTtsOptions,
@@ -851,6 +1061,13 @@ class NetworkTtsService {
         case NetworkTtsKind.deepseek:
           return await _deepSeekSpeech(
             options as DeepSeekTtsOptions,
+            text,
+            c,
+            cancelled,
+          );
+        case NetworkTtsKind.volcengine:
+          return await _volcengineSpeech(
+            options as VolcengineTtsOptions,
             text,
             c,
             cancelled,
@@ -888,7 +1105,7 @@ class NetworkTtsService {
             options as QwenAudioTtsOptions,
             text,
             cancelled,
-            qwenAudioWebSocketConnector,
+            webSocketConnector,
           );
         case NetworkTtsKind.groq:
           return await _groqSpeech(
@@ -928,12 +1145,293 @@ class NetworkTtsService {
             cancelled,
           );
       }
+    }
+
+    try {
+      // Bound the whole HTTP operation, including stalled bodies. The owning
+      // scope (here or the replay cache) closes the client on timeout.
+      return await switch (options.kind) {
+        NetworkTtsKind.openaiRealtime ||
+        NetworkTtsKind.qwenAudio ||
+        NetworkTtsKind.volcengine ||
+        NetworkTtsKind.azure => request(), // Own per-stage deadlines.
+        _ => request().timeout(_httpSpeechTimeout),
+      };
     } finally {
       if (client == null) {
         try {
           c.close();
         } catch (_) {}
       }
+    }
+  }
+
+  static Future<WebSocket> _connectSpeechSocket(
+    Uri uri,
+    String provider,
+    Map<String, dynamic> headers,
+    FutureOr<bool> Function()? cancelled,
+    TtsWebSocketConnector? connector,
+  ) async {
+    final handshakeClient = connector == null ? HttpClient() : null;
+    final connectFuture = Future<WebSocket>.sync(
+      () => connector != null
+          ? connector(uri.toString(), headers: headers)
+          : WebSocket.connect(
+              uri.toString(),
+              headers: headers,
+              customClient: handshakeClient,
+            ),
+    );
+    final WebSocket socket;
+    try {
+      socket = await _waitWithCancellation(
+        connectFuture.timeout(const Duration(seconds: 30)),
+        cancelled,
+      );
+    } catch (error) {
+      handshakeClient?.close(force: true);
+      unawaited(
+        connectFuture.then<void>((ws) => ws.close()).catchError((Object _) {}),
+      );
+      if (error is _Cancelled || error is TimeoutException) rethrow;
+      // Dart can include the full endpoint, including query credentials.
+      if (error is SocketException) {
+        throw SocketException('$provider TTS connection failed.');
+      }
+      throw WebSocketException(
+        '$provider TTS connection to ${uri.host} failed (${error.runtimeType}).',
+        error is WebSocketException ? error.httpStatusCode : null,
+      );
+    }
+    handshakeClient?.close();
+    return socket;
+  }
+
+  // A clean WebSocket close can still leave a TTS response incomplete. Avoid
+  // retrying protocol, policy and provider-specific rejection codes.
+  static Exception _earlySocketClose(WebSocket socket, String message) {
+    return switch (socket.closeCode) {
+      null ||
+      WebSocketStatus.normalClosure ||
+      WebSocketStatus.goingAway ||
+      WebSocketStatus.noStatusReceived ||
+      WebSocketStatus.abnormalClosure ||
+      WebSocketStatus.internalServerError ||
+      1012 ||
+      1013 => SocketException(message), // Service restart / try again later.
+      _ => Exception(message),
+    };
+  }
+
+  static Future<NetworkTtsResult> _openAiRealtimeSpeech(
+    OpenAiRealtimeTtsOptions opt,
+    String text,
+    FutureOr<bool> Function()? cancelled,
+    TtsWebSocketConnector? connector,
+  ) async {
+    if (cancelled != null && await cancelled()) {
+      throw _Cancelled();
+    }
+    final model = opt.model.trim().isEmpty
+        ? OpenAiRealtimeTtsOptions.defaultModel
+        : opt.model.trim();
+    final voice = opt.voice.trim().isEmpty
+        ? OpenAiRealtimeTtsOptions.defaultVoice
+        : opt.voice.trim();
+    final uri = _openAiRealtimeEndpoint(opt.websocketUrl, model);
+    final socket = await _connectSpeechSocket(
+      uri,
+      'OpenAI Realtime',
+      {HttpHeaders.authorizationHeader: 'Bearer ${opt.apiKey}'},
+      cancelled,
+      connector,
+    );
+
+    final audio = BytesBuilder(copy: false);
+    final sessionUpdated = Completer<void>();
+    final finished = Completer<void>();
+    unawaited(sessionUpdated.future.catchError((Object _) {}));
+    unawaited(finished.future.catchError((Object _) {}));
+
+    void fail(Object error, [StackTrace? stackTrace]) {
+      final Object safeError;
+      if (error is FormatException || error is _Cancelled) {
+        safeError = error;
+      } else if (error is SocketException) {
+        safeError = const SocketException(
+          'OpenAI Realtime TTS connection lost.',
+        );
+      } else {
+        final rawMessage = error.toString();
+        final message = rawMessage.startsWith('Exception: ')
+            ? rawMessage.substring('Exception: '.length)
+            : rawMessage;
+        safeError = Exception(_redactSecret(message, opt.apiKey));
+      }
+      if (!sessionUpdated.isCompleted) {
+        sessionUpdated.completeError(
+          safeError,
+          stackTrace ?? StackTrace.current,
+        );
+      }
+      if (!finished.isCompleted) {
+        finished.completeError(safeError, stackTrace ?? StackTrace.current);
+      }
+    }
+
+    late final StreamSubscription<dynamic> sub;
+    sub = socket.listen(
+      (event) {
+        final String raw;
+        if (event is String) {
+          raw = event;
+        } else if (event is List<int>) {
+          raw = utf8.decode(event, allowMalformed: true);
+        } else {
+          fail(
+            const FormatException(
+              'OpenAI Realtime TTS returned an unknown frame.',
+            ),
+          );
+          return;
+        }
+        late final Map<String, dynamic> obj;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map) {
+            throw const FormatException('Expected JSON object.');
+          }
+          obj = Map<String, dynamic>.from(decoded);
+        } catch (error) {
+          fail(
+            FormatException(
+              'OpenAI Realtime TTS returned malformed JSON.',
+              error,
+            ),
+          );
+          return;
+        }
+
+        final type = (obj['type'] ?? '').toString();
+        switch (type) {
+          case 'session.updated':
+            if (!sessionUpdated.isCompleted) {
+              sessionUpdated.complete();
+            }
+          case 'response.output_audio.delta':
+          case 'response.audio.delta':
+            final delta = (obj['delta'] ?? '').toString();
+            if (delta.isEmpty) return;
+            try {
+              audio.add(base64Decode(delta));
+            } catch (error) {
+              fail(
+                FormatException(
+                  'OpenAI Realtime TTS returned invalid base64 audio.',
+                  error,
+                ),
+              );
+            }
+          case 'response.done':
+            final response = obj['response'];
+            if (response is! Map<String, dynamic> ||
+                response['status'] is! String) {
+              fail(
+                const FormatException(
+                  'OpenAI Realtime TTS returned response.done without a valid status.',
+                ),
+              );
+              return;
+            }
+            final status = response['status'] as String;
+            if (status != 'completed') {
+              final detail = _openAiRealtimeStatusError(response, status);
+              fail(Exception('OpenAI Realtime TTS failed: $detail'));
+              return;
+            }
+            if (!finished.isCompleted) {
+              finished.complete();
+            }
+          case 'error':
+            final detail = _openAiRealtimeErrorMessage(obj);
+            fail(Exception('OpenAI Realtime TTS failed: $detail'));
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        fail(error, stackTrace);
+      },
+      onDone: () {
+        if (!sessionUpdated.isCompleted || !finished.isCompleted) {
+          fail(
+            _earlySocketClose(
+              socket,
+              'OpenAI Realtime TTS socket closed before response.done',
+            ),
+          );
+        }
+      },
+      cancelOnError: false,
+    );
+
+    try {
+      socket.add(
+        jsonEncode({
+          'type': 'session.update',
+          'session': {
+            'type': 'realtime',
+            'output_modalities': const <String>['audio'],
+            'instructions': _openAiRealtimeTtsInstructions(opt.instruction),
+            'audio': {
+              'output': {
+                'format': const <String, dynamic>{
+                  'type': 'audio/pcm',
+                  'rate': 24000,
+                },
+                'voice': voice,
+              },
+            },
+          },
+        }),
+      );
+      await _waitWithCancellation(
+        sessionUpdated.future.timeout(const Duration(seconds: 30)),
+        cancelled,
+      );
+      socket.add(
+        jsonEncode({
+          'type': 'conversation.item.create',
+          'item': {
+            'type': 'message',
+            'role': 'user',
+            'content': [
+              {'type': 'input_text', 'text': '<text>\n$text\n</text>'},
+            ],
+          },
+        }),
+      );
+      socket.add(jsonEncode(const {'type': 'response.create'}));
+      await _waitWithCancellation(
+        finished.future.timeout(const Duration(seconds: 120)),
+        cancelled,
+      );
+      final pcm = audio.takeBytes();
+      if (pcm.isEmpty) {
+        throw Exception('OpenAI Realtime TTS returned no audio');
+      }
+      if (pcm.lengthInBytes.isOdd) {
+        throw const FormatException(
+          'OpenAI Realtime TTS returned incomplete 16-bit PCM audio.',
+        );
+      }
+      return NetworkTtsResult(
+        bytes: _pcmToWav(pcm, sampleRate: 24000),
+        mime: 'audio/wav',
+        sampleRate: 24000,
+      );
+    } finally {
+      await sub.cancel();
+      await socket.close();
     }
   }
 
@@ -962,12 +1460,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final text = await resp.stream.bytesToString();
-      throw Exception(
-        'OpenAI TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $text',
-      );
-    }
+    await _checkTtsResponse(resp, 'OpenAI');
     final bytes = await resp.stream.toBytes();
     return NetworkTtsResult(
       bytes: Uint8List.fromList(bytes),
@@ -1000,7 +1493,8 @@ class NetworkTtsService {
         cancelled,
       );
       if (response.statusCode != 200) {
-        throw Exception(
+        throw TtsHttpException(
+          response,
           'DeepSeek TTS failed: ${response.statusCode} ${response.body}',
         );
       }
@@ -1069,12 +1563,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final text = await resp.stream.bytesToString();
-      throw Exception(
-        'Gemini TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $text',
-      );
-    }
+    await _checkTtsResponse(resp, 'Gemini');
     final textResp = await resp.stream.bytesToString();
     final jsonObj = jsonDecode(textResp) as Map<String, dynamic>;
     final candidates = (jsonObj['candidates'] as List?) ?? const [];
@@ -1090,10 +1579,59 @@ class NetworkTtsService {
     if (inline == null) throw Exception('Gemini TTS: no inlineData');
     final dataB64 = (inline['data'] ?? '').toString();
     if (dataB64.isEmpty) throw Exception('Gemini TTS: empty audio data');
-    final pcm = base64Decode(dataB64);
-    // Convert PCM (24kHz 16-bit mono) to WAV
-    final wav = _pcmToWav(Uint8List.fromList(pcm), sampleRate: 24000);
-    return NetworkTtsResult(bytes: wav, mime: 'audio/wav', sampleRate: 24000);
+    final bytes = base64Decode(dataB64);
+    final mime = (inline['mimeType'] as String?)?.trim() ?? '';
+    final type = mime.isEmpty ? ContentType.binary : ContentType.parse(mime);
+    if (_hasWavHeader(ByteData.sublistView(bytes)) ||
+        const {
+          'audio/wav',
+          'audio/wave',
+          'audio/x-wav',
+        }.contains(type.mimeType)) {
+      final wav = _parseWav(bytes);
+      if (wav.formatData.length < 16 ||
+          wav.audioData.every((part) => part.isEmpty)) {
+        throw const FormatException('Invalid Gemini WAV audio.');
+      }
+      final rate = ByteData.sublistView(
+        wav.formatData,
+      ).getUint32(4, Endian.little);
+      if (rate == 0) {
+        throw const FormatException('Invalid Gemini WAV sample rate.');
+      }
+      return NetworkTtsResult(
+        bytes: bytes,
+        mime: 'audio/wav',
+        sampleRate: rate,
+      );
+    }
+    if (!const {
+      'audio/l16',
+      'audio/pcm',
+      'audio/pcm16',
+      'audio/x-pcm',
+      'application/octet-stream',
+    }.contains(type.mimeType)) {
+      throw FormatException(
+        'Unsupported Gemini audio format: ${type.mimeType}',
+      );
+    }
+    final rate = int.parse(type.parameters['rate'] ?? '24000');
+    final channels = int.parse(type.parameters['channels'] ?? '1');
+    final blockAlign = channels * 2;
+    if (channels <= 0 ||
+        channels > 0x7fff ||
+        rate <= 0 ||
+        rate > 0xffffffff ~/ blockAlign ||
+        bytes.isEmpty ||
+        bytes.length % blockAlign != 0) {
+      throw const FormatException('Invalid Gemini 16-bit PCM audio.');
+    }
+    return NetworkTtsResult(
+      bytes: _pcmToWav(bytes, sampleRate: rate, channels: channels),
+      mime: 'audio/wav',
+      sampleRate: rate,
+    );
   }
 
   static Future<NetworkTtsResult> _azureSpeech(
@@ -1154,27 +1692,28 @@ class NetworkTtsService {
                   'audio-24khz-96kbitrate-mono-mp3'
               ..headers['User-Agent'] = 'Kelivo'
               ..body = body;
-        resp = await c.send(req);
+        resp = await c.send(req).timeout(_httpSpeechTimeout);
         if (await cancellationRequested()) {
-          await _cancelAzureResponseStream(resp.stream);
+          await _cancelResponseStream(resp.stream);
           throw _Cancelled();
         }
-        if (!const <int>{429, 502, 503}.contains(resp.statusCode) ||
+        if (!_azureRetryStatuses.contains(resp.statusCode) ||
             attempt == fallbackDelays.length) {
           break;
         }
         final delay =
-            _azureRetryAfterDelay(resp.headers['retry-after']) ??
+            _retryAfterDelay(resp.headers['retry-after']) ??
             fallbackDelays[attempt];
-        await _cancelAzureResponseStream(resp.stream);
+        await _cancelResponseStream(resp.stream);
         await _waitForAzureRetry(delay, cancellationRequested);
       }
       final responseBytes = await _readAzureResponseBytes(
         resp.stream,
         abort.future,
-      );
+      ).timeout(_httpSpeechTimeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw Exception(
+        throw TtsHttpException(
+          resp,
           'Azure TTS failed: ${resp.statusCode} ${resp.reasonPhrase} '
           '${utf8.decode(responseBytes, allowMalformed: true)}',
         );
@@ -1184,6 +1723,7 @@ class NetworkTtsService {
       throw _Cancelled();
     } finally {
       finished = true;
+      if (!abort.isCompleted) abort.complete();
     }
   }
 
@@ -1236,12 +1776,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final txt = await resp.stream.bytesToString();
-      throw Exception(
-        'MiniMax TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $txt',
-      );
-    }
+    await _checkTtsResponse(resp, 'MiniMax');
 
     final buf = BytesBuilder(copy: false);
     final events = StreamIterator<String>(_sseDataStream(resp.stream));
@@ -1325,12 +1860,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final txt = await resp.stream.bytesToString();
-      throw Exception(
-        'Qwen TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $txt',
-      );
-    }
+    await _checkTtsResponse(resp, 'Qwen');
 
     final buf = BytesBuilder(copy: false);
     await for (final data in _sseDataStream(resp.stream)) {
@@ -1395,12 +1925,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final txt = await resp.stream.bytesToString();
-      throw Exception(
-        'Groq TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $txt',
-      );
-    }
+    await _checkTtsResponse(resp, 'Groq');
     final bytes = await resp.stream.toBytes();
     return NetworkTtsResult(
       bytes: Uint8List.fromList(bytes),
@@ -1428,12 +1953,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final txt = await resp.stream.bytesToString();
-      throw Exception(
-        'xAI TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $txt',
-      );
-    }
+    await _checkTtsResponse(resp, 'xAI');
     final bytes = await resp.stream.toBytes();
     return NetworkTtsResult(
       bytes: Uint8List.fromList(bytes),
@@ -1466,12 +1986,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final txt = await resp.stream.bytesToString();
-      throw Exception(
-        'ElevenLabs TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $txt',
-      );
-    }
+    await _checkTtsResponse(resp, 'ElevenLabs');
     final bytes = await resp.stream.toBytes();
     final lower = outputFmt.toLowerCase();
     final audioBytes = Uint8List.fromList(bytes);
@@ -1540,12 +2055,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final err = await resp.stream.bytesToString();
-      throw Exception(
-        'MiMo TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $err',
-      );
-    }
+    await _checkTtsResponse(resp, 'MiMo');
     if (!useStream) {
       final raw = await resp.stream.bytesToString();
       if (cancelled != null && await cancelled()) {
@@ -1634,12 +2144,7 @@ class NetworkTtsService {
       if (cancelled != null && await cancelled()) {
         throw _Cancelled();
       }
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        final err = await resp.stream.bytesToString();
-        throw Exception(
-          'StepFun TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $err',
-        );
-      }
+      await _checkTtsResponse(resp, 'StepFun');
       parts.add(Uint8List.fromList(await resp.stream.toBytes()));
     }
     if (parts.isEmpty) {
@@ -1717,12 +2222,7 @@ class NetworkTtsService {
     if (cancelled != null && await cancelled()) {
       throw _Cancelled();
     }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      final err = await resp.stream.bytesToString();
-      throw Exception(
-        'Fish Audio TTS failed: ${resp.statusCode} ${resp.reasonPhrase} $err',
-      );
-    }
+    await _checkTtsResponse(resp, 'Fish Audio');
     final bytes = Uint8List.fromList(await resp.stream.toBytes());
     if (bytes.isEmpty) {
       throw Exception('Fish Audio TTS returned empty audio');
@@ -1745,20 +2245,19 @@ class NetworkTtsService {
     QwenAudioTtsOptions opt,
     String text,
     FutureOr<bool> Function()? cancelled,
-    QwenAudioWebSocketConnector? connector,
+    TtsWebSocketConnector? connector,
   ) async {
-    final uri = Uri.parse(opt.websocketUrl);
-    final connect =
-        connector ??
-        (String url, {Map<String, dynamic>? headers}) =>
-            WebSocket.connect(url, headers: headers);
-    final socket = await connect(
-      uri.toString(),
-      headers: <String, dynamic>{
+    if (cancelled != null && await cancelled()) throw _Cancelled();
+    final socket = await _connectSpeechSocket(
+      Uri.parse(opt.websocketUrl),
+      'Qwen Audio',
+      {
         'Authorization': 'Bearer ${opt.apiKey}',
         if (opt.workspaceId.trim().isNotEmpty)
           'X-DashScope-WorkSpace': opt.workspaceId.trim(),
       },
+      cancelled,
+      connector,
     );
     final taskId = const Uuid().v4();
     final audio = BytesBuilder(copy: false);
@@ -1824,7 +2323,12 @@ class NetworkTtsService {
       },
       onDone: () {
         if (!started.isCompleted || !finished.isCompleted) {
-          fail(Exception('Qwen Audio TTS socket closed before task-finished'));
+          fail(
+            _earlySocketClose(
+              socket,
+              'Qwen Audio TTS socket closed before task-finished',
+            ),
+          );
         }
       },
       cancelOnError: false,
@@ -1907,6 +2411,70 @@ class NetworkTtsService {
       await socket.close();
     }
   }
+}
+
+Uri _openAiRealtimeEndpoint(String rawUrl, String model) {
+  final trimmed = rawUrl.trim().isEmpty
+      ? OpenAiRealtimeTtsOptions.defaultWebsocketUrl
+      : rawUrl.trim();
+  if (!isValidOpenAiRealtimeTtsEndpoint(trimmed)) {
+    throw ArgumentError(
+      'OpenAI Realtime TTS endpoint must be a valid ws:// or wss:// URL.',
+    );
+  }
+  final uri = Uri.parse(trimmed);
+  final query = uri.queryParametersAll;
+  if (query['model']?.any((value) => value.trim().isNotEmpty) == true) {
+    return uri;
+  }
+  return uri.replace(queryParameters: {...query, 'model': model});
+}
+
+String _openAiRealtimeTtsInstructions(String customInstruction) {
+  const base =
+      'You are a text-to-speech engine. Read the exact text inside the '
+      '<text> tags verbatim in its original language. Do not answer, '
+      'explain, translate, comment on, or add anything before or after it.';
+  final extra = customInstruction.trim();
+  if (extra.isEmpty) return base;
+  return '$base\nDelivery style: $extra';
+}
+
+String _openAiRealtimeErrorMessage(Map<String, dynamic> event) {
+  final error = event['error'];
+  if (error is Map) {
+    final message = (error['message'] ?? '').toString().trim();
+    if (message.isNotEmpty) return message;
+    final code = (error['code'] ?? '').toString().trim();
+    if (code.isNotEmpty) return code;
+  }
+  final message = (event['message'] ?? '').toString().trim();
+  return message.isEmpty ? 'Unknown error' : message;
+}
+
+String _openAiRealtimeStatusError(
+  Map<String, dynamic> response,
+  String status,
+) {
+  final details = response['status_details'];
+  if (details is Map) {
+    final error = details['error'];
+    if (error is Map) {
+      final message = (error['message'] ?? error['code'] ?? '')
+          .toString()
+          .trim();
+      if (message.isNotEmpty) return message;
+    }
+    final reason = (details['reason'] ?? '').toString().trim();
+    if (reason.isNotEmpty) return '$status ($reason)';
+  }
+  return status;
+}
+
+String _redactSecret(String message, String secret) {
+  final trimmed = secret.trim();
+  if (trimmed.isEmpty) return message;
+  return message.replaceAll(trimmed, '[REDACTED]');
 }
 
 List<String> _splitStepTtsText(String text, int maxChars) {
@@ -2089,7 +2657,7 @@ Future<T> _waitWithCancellation<T>(
   }
 }
 
-Duration? _azureRetryAfterDelay(String? value) {
+Duration? _retryAfterDelay(String? value) {
   final raw = value?.trim();
   if (raw == null || raw.isEmpty) return null;
   final seconds = int.tryParse(raw);
@@ -2104,7 +2672,7 @@ Duration? _azureRetryAfterDelay(String? value) {
   }
 }
 
-Future<void> _cancelAzureResponseStream(Stream<List<int>> stream) async {
+Future<void> _cancelResponseStream(Stream<List<int>> stream) async {
   try {
     await stream.listen((_) {}).cancel();
   } catch (_) {}
@@ -2291,6 +2859,11 @@ const int _waveFourCc = 0x45564157;
 const int _fmtFourCc = 0x20746d66;
 const int _dataFourCc = 0x61746164;
 
+bool _hasWavHeader(ByteData view) =>
+    view.lengthInBytes >= 12 &&
+    view.getUint32(0, Endian.little) == _riffFourCc &&
+    view.getUint32(8, Endian.little) == _waveFourCc;
+
 ({Uint8List formatData, List<Uint8List> audioData}) _parseWav(
   Uint8List bytes, {
   bool allowStreamingLengths = false,
@@ -2299,8 +2872,7 @@ const int _dataFourCc = 0x61746164;
     throw const FormatException('WAV file is too short.');
   }
   final view = ByteData.sublistView(bytes);
-  if (view.getUint32(0, Endian.little) != _riffFourCc ||
-      view.getUint32(8, Endian.little) != _waveFourCc) {
+  if (!_hasWavHeader(view)) {
     throw const FormatException('Invalid RIFF/WAVE header.');
   }
 
@@ -2340,7 +2912,7 @@ const int _dataFourCc = 0x61746164;
       throw const FormatException('Truncated WAV chunk data.');
     }
 
-    final data = Uint8List.fromList(bytes.sublist(dataStart, dataEnd));
+    final data = Uint8List.sublistView(bytes, dataStart, dataEnd);
     if (id == _fmtFourCc) {
       if (formatData != null && !_sameBytes(formatData, data)) {
         throw const FormatException('WAV contains conflicting fmt chunks.');

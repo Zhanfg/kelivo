@@ -1,4 +1,6 @@
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'dart:convert';
+import '../../utils/utf16_safe_cut.dart';
 import 'assistant_regex.dart';
 import 'health_data_type.dart';
 import 'memory_entry.dart';
@@ -50,13 +52,32 @@ class Assistant {
   final ReasoningRequest? reasoning; // null = no assistant default
   final int? maxTokens; // null = unlimited
   final String systemPrompt;
+
+  /// In-process revision carried by settings dialogs that edit a snapshot.
+  /// It has no meaning across app launches and is not serialized.
+  final int systemPromptRevision;
+
+  /// Short excerpts used by the assistant cards and the settings outline.
+  String get systemPromptPreview {
+    final preview = truncateHeadUtf16Safe(systemPrompt, 256).trim();
+    return systemPrompt.length > 256 ? '$preview…' : preview;
+  }
+
   final bool allowConversationSystemPrompt;
   final bool allowConversationPromptInjection;
   final String messageTemplate; // e.g. "{{ message }}"
   final bool searchEnabled; // per-assistant external web search switch
   final List<String> mcpServerIds; // bound MCP server IDs
   final bool allowConversationMcp;
+  final bool delegationEnabled;
+  final bool generalSubagentEnabled;
+  final List<String> delegateAssistantIds;
+  final bool availableAsSubagent;
+  final String subagentDescription;
   final List<String> localToolIds; // enabled local tool IDs
+  /// Generation defaults keyed by provider and image model, separate from Creation drafts.
+  final Map<String, Map<String, String>> imageToolDefaults;
+
   /// Default workspace for new conversations started with this assistant.
   final String? defaultWorkspaceId;
 
@@ -85,6 +106,8 @@ class Assistant {
   final List<Map<String, String>> customBody; // [{key:'foo', value:'{"a":1}'}]
   // Memory features (§4.1)
   final bool enableMemory;
+  final bool useUserProfile;
+  bool get canUseUserProfile => enableMemory && useUserProfile;
   final Set<MemoryType> memoryFullInjectionTypes;
   final bool autoOrganizeMemory;
   final int memoryOrganizeEveryNTurns;
@@ -117,13 +140,20 @@ class Assistant {
     this.reasoning,
     this.maxTokens,
     this.systemPrompt = '',
+    this.systemPromptRevision = 0,
     this.allowConversationSystemPrompt = false,
     this.allowConversationPromptInjection = false,
     this.messageTemplate = '{{ message }}',
     this.searchEnabled = false,
     this.mcpServerIds = const <String>[],
     this.allowConversationMcp = false,
+    this.delegationEnabled = false,
+    this.generalSubagentEnabled = true,
+    this.delegateAssistantIds = const <String>[],
+    this.availableAsSubagent = false,
+    this.subagentDescription = '',
     this.localToolIds = const <String>[],
+    this.imageToolDefaults = const {},
     this.defaultWorkspaceId,
     this.defaultWorkspaceSetup = DefaultWorkspaceSetup.automatic,
     this.defaultWorkspaceChangeToken,
@@ -138,6 +168,7 @@ class Assistant {
     this.customHeaders = const <Map<String, String>>[],
     this.customBody = const <Map<String, String>>[],
     this.enableMemory = false,
+    this.useUserProfile = true,
     this.memoryFullInjectionTypes = const {},
     this.autoOrganizeMemory = false,
     this.memoryOrganizeEveryNTurns = defaultMemoryOrganizeEveryNTurns,
@@ -168,13 +199,20 @@ class Assistant {
     ReasoningRequest? reasoning,
     int? maxTokens,
     String? systemPrompt,
+    int? systemPromptRevision,
     bool? allowConversationSystemPrompt,
     bool? allowConversationPromptInjection,
     String? messageTemplate,
     bool? searchEnabled,
     List<String>? mcpServerIds,
     bool? allowConversationMcp,
+    bool? delegationEnabled,
+    bool? generalSubagentEnabled,
+    List<String>? delegateAssistantIds,
+    bool? availableAsSubagent,
+    String? subagentDescription,
     List<String>? localToolIds,
+    Map<String, Map<String, String>>? imageToolDefaults,
     String? defaultWorkspaceId,
     DefaultWorkspaceSetup? defaultWorkspaceSetup,
     List<String>? skillIds,
@@ -188,6 +226,7 @@ class Assistant {
     List<Map<String, String>>? customHeaders,
     List<Map<String, String>>? customBody,
     bool? enableMemory,
+    bool? useUserProfile,
     Set<MemoryType>? memoryFullInjectionTypes,
     bool? autoOrganizeMemory,
     int? memoryOrganizeEveryNTurns,
@@ -228,6 +267,7 @@ class Assistant {
       reasoning: clearReasoning ? null : (reasoning ?? this.reasoning),
       maxTokens: clearMaxTokens ? null : (maxTokens ?? this.maxTokens),
       systemPrompt: systemPrompt ?? this.systemPrompt,
+      systemPromptRevision: systemPromptRevision ?? this.systemPromptRevision,
       allowConversationSystemPrompt:
           allowConversationSystemPrompt ?? this.allowConversationSystemPrompt,
       allowConversationPromptInjection:
@@ -237,7 +277,14 @@ class Assistant {
       searchEnabled: searchEnabled ?? this.searchEnabled,
       mcpServerIds: mcpServerIds ?? this.mcpServerIds,
       allowConversationMcp: allowConversationMcp ?? this.allowConversationMcp,
+      delegationEnabled: delegationEnabled ?? this.delegationEnabled,
+      generalSubagentEnabled:
+          generalSubagentEnabled ?? this.generalSubagentEnabled,
+      delegateAssistantIds: delegateAssistantIds ?? this.delegateAssistantIds,
+      availableAsSubagent: availableAsSubagent ?? this.availableAsSubagent,
+      subagentDescription: subagentDescription ?? this.subagentDescription,
       localToolIds: localToolIds ?? this.localToolIds,
+      imageToolDefaults: imageToolDefaults ?? this.imageToolDefaults,
       defaultWorkspaceId: clearDefaultWorkspaceId
           ? null
           : (defaultWorkspaceId ?? this.defaultWorkspaceId),
@@ -268,6 +315,7 @@ class Assistant {
       customHeaders: customHeaders ?? this.customHeaders,
       customBody: customBody ?? this.customBody,
       enableMemory: enableMemory ?? this.enableMemory,
+      useUserProfile: useUserProfile ?? this.useUserProfile,
       memoryFullInjectionTypes: Set<MemoryType>.unmodifiable(
         memoryFullInjectionTypes ?? this.memoryFullInjectionTypes,
       ),
@@ -312,7 +360,13 @@ class Assistant {
     'searchEnabled': searchEnabled,
     'mcpServerIds': mcpServerIds,
     'allowConversationMcp': allowConversationMcp,
+    'delegationEnabled': delegationEnabled,
+    'generalSubagentEnabled': generalSubagentEnabled,
+    'delegateAssistantIds': delegateAssistantIds,
+    'availableAsSubagent': availableAsSubagent,
+    'subagentDescription': subagentDescription,
     'localToolIds': localToolIds,
+    'imageToolDefaults': imageToolDefaults,
     'defaultWorkspaceId': defaultWorkspaceId,
     'defaultWorkspaceSetup': defaultWorkspaceSetup.name,
     'skillIds': skillIds,
@@ -326,6 +380,7 @@ class Assistant {
     'customHeaders': customHeaders,
     'customBody': customBody,
     'enableMemory': enableMemory,
+    'useUserProfile': useUserProfile,
     'memoryFullInjectionTypes': MemoryType.values
         .where(memoryFullInjectionTypes.contains)
         .map(MemoryEntry.typeToString)
@@ -378,8 +433,28 @@ class Assistant {
     mcpServerIds:
         (json['mcpServerIds'] as List?)?.cast<String>() ?? const <String>[],
     allowConversationMcp: json['allowConversationMcp'] as bool? ?? false,
+    delegationEnabled: json['delegationEnabled'] == true,
+    generalSubagentEnabled: json['generalSubagentEnabled'] as bool? ?? true,
+    delegateAssistantIds:
+        (json['delegateAssistantIds'] as List?)?.whereType<String>().toList() ??
+        const [],
+    availableAsSubagent: json['availableAsSubagent'] == true,
+    subagentDescription: (json['subagentDescription'] as String? ?? '')
+        .characters
+        .take(300)
+        .toString(),
     localToolIds:
         (json['localToolIds'] as List?)?.cast<String>() ?? const <String>[],
+    imageToolDefaults: {
+      if (json['imageToolDefaults'] case final Map models)
+        for (final entry in models.entries)
+          if (entry.key is String && entry.value is Map)
+            entry.key as String: {
+              for (final option in (entry.value as Map).entries)
+                if (option.key is String && option.value is String)
+                  option.key as String: option.value as String,
+            },
+    },
     defaultWorkspaceId: json['defaultWorkspaceId'] as String?,
     defaultWorkspaceSetup:
         DefaultWorkspaceSetup.values
@@ -442,6 +517,7 @@ class Assistant {
       return const <Map<String, String>>[];
     })(),
     enableMemory: json['enableMemory'] as bool? ?? false,
+    useUserProfile: json['useUserProfile'] as bool? ?? true,
     memoryFullInjectionTypes: Set<MemoryType>.unmodifiable(
       MemoryType.values.where(
         (type) =>
