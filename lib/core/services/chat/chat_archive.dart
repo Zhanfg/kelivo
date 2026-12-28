@@ -135,6 +135,10 @@ extension ChatArchive on ChatService {
     return removed;
   });
 
+  // Retention is an intentionally device-local destructive opt-in, so
+  // BusinessKeyRegistry classifies it as localOnly and excludes it from the
+  // portable SQLite business snapshot. Keep it in SharedPreferences rather
+  // than routing it through BusinessPreferences/backup restore.
   Future<int> _readArchiveRetention() async {
     try {
       final value = (await SharedPreferences.getInstance()).get(

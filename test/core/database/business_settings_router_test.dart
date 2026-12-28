@@ -74,6 +74,14 @@ void main() {
           BusinessKeyDisposition.localOnly,
         );
         expect(
+          BusinessKeyRegistry.classify(BusinessKeyRegistry.quotaRemainingKey),
+          BusinessKeyDisposition.preference,
+        );
+        expect(
+          BusinessKeyRegistry.classify(BusinessKeyRegistry.archiveRetentionKey),
+          BusinessKeyDisposition.localOnly,
+        );
+        expect(
           BusinessKeyRegistry.classify(
             '${BusinessKeyRegistry.appControlExplainedPrefix}assistant-id',
           ),

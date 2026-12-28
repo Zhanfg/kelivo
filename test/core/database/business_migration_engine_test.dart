@@ -271,7 +271,7 @@ void main() {
     },
   );
 
-  test('rejects invalid balance refresh preference types without routing', () {
+  test('rejects invalid typed preference values without routing', () {
     for (final invalid in <Object>['30', -1, 3.5]) {
       expect(
         () => BusinessSettingsRouter.normalizeAndRoute({
@@ -286,18 +286,23 @@ void main() {
         ),
       );
     }
-    expect(
-      () => BusinessSettingsRouter.normalizeAndRoute({
-        BusinessKeyRegistry.balanceRefreshOnReplyKey: 'true',
-      }),
-      throwsA(
-        isA<FormatException>().having(
-          (error) => error.message,
-          'preference',
-          BusinessKeyRegistry.balanceRefreshOnReplyKey,
-        ),
-      ),
-    );
+    for (final key in [
+      BusinessKeyRegistry.balanceRefreshOnReplyKey,
+      BusinessKeyRegistry.quotaRemainingKey,
+    ]) {
+      for (final invalid in <Object>['true', 1, 0.5]) {
+        expect(
+          () => BusinessSettingsRouter.normalizeAndRoute({key: invalid}),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'preference',
+              key,
+            ),
+          ),
+        );
+      }
+    }
   });
 
   test('routes a complete registered business snapshot without loss', () async {
@@ -307,6 +312,7 @@ void main() {
         key: switch (key) {
           BusinessKeyRegistry.balanceRefreshIntervalKey => 10,
           BusinessKeyRegistry.balanceRefreshOnReplyKey => true,
+          BusinessKeyRegistry.quotaRemainingKey => true,
           _ => 'value:$key',
         },
       for (final kind in BusinessEntityKind.values)
@@ -361,6 +367,7 @@ void main() {
       'future_string_list_v1': <String>['future-a', 'future-b'],
       'pinned_chat_ids': <String>['discarded'],
       'flutter_log_enabled_v1': true,
+      BusinessKeyRegistry.archiveRetentionKey: 30,
       BusinessKeyRegistry.codexClientVersionCacheKey: codexCache,
     };
     final expected = BusinessSettingsRouter.exportSnapshot(
@@ -381,8 +388,11 @@ void main() {
       actual,
       isNot(contains(BusinessKeyRegistry.codexClientVersionCacheKey)),
     );
+    expect(actual, isNot(contains(BusinessKeyRegistry.archiveRetentionKey)));
+    expect(actual[BusinessKeyRegistry.quotaRemainingKey], isTrue);
     expect(legacy.values, <String, Object?>{
       'flutter_log_enabled_v1': true,
+      BusinessKeyRegistry.archiveRetentionKey: 30,
       BusinessKeyRegistry.codexClientVersionCacheKey: codexCache,
     });
   });
