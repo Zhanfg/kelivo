@@ -12,6 +12,13 @@ void main() {
         'lib/core/providers/settings_provider.dart',
         'lib/core/providers/update_provider.dart',
         'lib/core/services/auth/codex_client_version.dart',
+        // Chat archive retention is an intentionally device-local destructive
+        // opt-in (BusinessKeyRegistry.localOnlyKeys): it is excluded from the
+        // business SQLite snapshot and backups, so it stays in
+        // SharedPreferences. chat_service.dart is the part-library that owns
+        // the import for chat_archive.dart.
+        'lib/core/services/chat/chat_archive.dart',
+        'lib/core/services/chat/chat_service.dart',
         'lib/core/services/model_catalog/model_catalog_service.dart',
         'lib/core/services/model_spec/model_list_metadata_cache.dart',
         'lib/core/services/model_spec/ollama_model_service.dart',
