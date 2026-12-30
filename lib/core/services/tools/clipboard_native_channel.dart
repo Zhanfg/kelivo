@@ -16,6 +16,7 @@ final class ClipboardNativeChannel {
     ClipboardMimeContract contract = const ClipboardMimeContract(),
   }) : _channel = channel ?? const MethodChannel(channelName),
        _platform = platform ?? _hostPlatform(),
+       // ignore: prefer_initializing_formals
        _contract = contract;
 
   static const String channelName = 'app.clipboard_mime';
