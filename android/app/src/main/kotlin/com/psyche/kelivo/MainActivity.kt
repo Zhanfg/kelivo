@@ -114,10 +114,12 @@ class MainActivity : FlutterActivity() {
     private val processTextChannelName = "app.process_text"
     private val fileSaveChannelName = "app.file_save"
     private val deviceStorageChannelName = "app.device_storage"
+    private val clipboardMimeChannelName = "app.clipboard_mime"
     private var processTextChannel: MethodChannel? = null
     private lateinit var openFileChannel: MethodChannel
     private var fileSaveChannel: MethodChannel? = null
     private var deviceStorageChannel: MethodChannel? = null
+    private var clipboardMimeChannel: MethodChannel? = null
     private var systemBarsChannel: MethodChannel? = null
     private var pendingProcessText: String? = null
      private var pendingSaveResult: MethodChannel.Result? = null
@@ -222,6 +224,11 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        val clipboardHandler = ClipboardMimeHandler(this)
+        clipboardMimeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, clipboardMimeChannelName)
+        clipboardMimeChannel?.setMethodCallHandler { call, result ->
+            clipboardHandler.handle(call, result)
+        }
         systemBarsChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.system_bars")
         systemBarsChannel?.setMethodCallHandler { call, result ->
             if (call.method == "setImmersive") {
@@ -287,6 +294,8 @@ class MainActivity : FlutterActivity() {
         fileSaveChannel = null
         deviceStorageChannel?.setMethodCallHandler(null)
         deviceStorageChannel = null
+        clipboardMimeChannel?.setMethodCallHandler(null)
+        clipboardMimeChannel = null
         systemBarsChannel?.setMethodCallHandler(null)
         systemBarsChannel = null
         if (backupCopy?.cancel() != false) {
