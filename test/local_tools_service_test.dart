@@ -401,87 +401,94 @@ void main() {
       },
     );
 
-    test('clipboard read_uri and read_html include degradation when the channel fails', () async {
-      const channel = MethodChannel(ClipboardNativeChannel.channelName);
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        throw MissingPluginException('not registered');
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    test(
+      'clipboard read_uri and read_html include degradation when the channel fails',
+      () async {
+        const channel = MethodChannel(ClipboardNativeChannel.channelName);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          throw MissingPluginException('not registered');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-      final uriResult = await LocalToolsService.tryHandleToolCall(
-        LocalToolNames.clipboard,
-        const {'action': 'read_uri'},
-        localToolsAssistant,
-      );
-      final uriPayload = jsonDecode(uriResult!) as Map<String, dynamic>;
-      expect(uriPayload['kind'], 'uri');
-      expect(uriPayload['value'], isNull);
-      expect(
-        (uriPayload['decision'] as Map<String, dynamic>)['allowed'],
-        isTrue,
-      );
-      final uriDegradation = uriPayload['degradation'] as Map<String, dynamic>;
-      expect(uriDegradation['supported'], isFalse);
-      expect(uriDegradation['code'], 'native_channel_unavailable');
+        final uriResult = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_uri'},
+          localToolsAssistant,
+        );
+        final uriPayload = jsonDecode(uriResult!) as Map<String, dynamic>;
+        expect(uriPayload['kind'], 'uri');
+        expect(uriPayload['value'], isNull);
+        expect(
+          (uriPayload['decision'] as Map<String, dynamic>)['allowed'],
+          isTrue,
+        );
+        final uriDegradation =
+            uriPayload['degradation'] as Map<String, dynamic>;
+        expect(uriDegradation['supported'], isFalse);
+        expect(uriDegradation['code'], 'native_channel_unavailable');
 
-      final htmlResult = await LocalToolsService.tryHandleToolCall(
-        LocalToolNames.clipboard,
-        const {'action': 'read_html'},
-        localToolsAssistant,
-      );
-      final htmlPayload = jsonDecode(htmlResult!) as Map<String, dynamic>;
-      expect(htmlPayload['kind'], 'html');
-      expect(htmlPayload['value'], isNull);
-      expect(
-        (htmlPayload['degradation'] as Map<String, dynamic>)['code'],
-        'native_channel_unavailable',
-      );
-    });
+        final htmlResult = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_html'},
+          localToolsAssistant,
+        );
+        final htmlPayload = jsonDecode(htmlResult!) as Map<String, dynamic>;
+        expect(htmlPayload['kind'], 'html');
+        expect(htmlPayload['value'], isNull);
+        expect(
+          (htmlPayload['degradation'] as Map<String, dynamic>)['code'],
+          'native_channel_unavailable',
+        );
+      },
+    );
 
-    test('clipboard read_image and read_file return authorization-required without reading content', () async {
-      const channel = MethodChannel(ClipboardNativeChannel.channelName);
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        fail('Native channel should not be called: ${call.method}');
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    test(
+      'clipboard read_image and read_file return authorization-required without reading content',
+      () async {
+        const channel = MethodChannel(ClipboardNativeChannel.channelName);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          fail('Native channel should not be called: ${call.method}');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final imageResult = await LocalToolsService.tryHandleToolCall(
-        LocalToolNames.clipboard,
-        const {'action': 'read_image'},
-        localToolsAssistant,
-      );
-      final imagePayload = jsonDecode(imageResult!) as Map<String, dynamic>;
-      expect(imagePayload['error'], 'authorization_required');
-      expect(imagePayload['kind'], 'image');
-      final imageDecision = imagePayload['decision'] as Map<String, dynamic>;
-      expect(imageDecision['kind'], 'image');
-      expect(imageDecision['admission'], 'authorizationRequired');
-      expect(imageDecision['allowed'], isFalse);
-      expect(imagePayload.containsKey('value'), isFalse);
-      expect(imagePayload.containsKey('content'), isFalse);
+        final imageResult = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_image'},
+          localToolsAssistant,
+        );
+        final imagePayload = jsonDecode(imageResult!) as Map<String, dynamic>;
+        expect(imagePayload['error'], 'authorization_required');
+        expect(imagePayload['kind'], 'image');
+        final imageDecision = imagePayload['decision'] as Map<String, dynamic>;
+        expect(imageDecision['kind'], 'image');
+        expect(imageDecision['admission'], 'authorizationRequired');
+        expect(imageDecision['allowed'], isFalse);
+        expect(imagePayload.containsKey('value'), isFalse);
+        expect(imagePayload.containsKey('content'), isFalse);
 
-      final fileResult = await LocalToolsService.tryHandleToolCall(
-        LocalToolNames.clipboard,
-        const {'action': 'read_file'},
-        localToolsAssistant,
-      );
-      final filePayload = jsonDecode(fileResult!) as Map<String, dynamic>;
-      expect(filePayload['error'], 'authorization_required');
-      expect(filePayload['kind'], 'file');
-      final fileDecision = filePayload['decision'] as Map<String, dynamic>;
-      expect(fileDecision['kind'], 'file');
-      expect(fileDecision['admission'], 'unsupported');
-      expect(fileDecision['allowed'], isFalse);
-      expect(fileDecision['reason'], 'unsupported_platform');
-      expect(filePayload.containsKey('value'), isFalse);
-      expect(filePayload.containsKey('content'), isFalse);
-    });
+        final fileResult = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_file'},
+          localToolsAssistant,
+        );
+        final filePayload = jsonDecode(fileResult!) as Map<String, dynamic>;
+        expect(filePayload['error'], 'authorization_required');
+        expect(filePayload['kind'], 'file');
+        final fileDecision = filePayload['decision'] as Map<String, dynamic>;
+        expect(fileDecision['kind'], 'file');
+        expect(fileDecision['admission'], 'unsupported');
+        expect(fileDecision['allowed'], isFalse);
+        expect(fileDecision['reason'], 'unsupported_platform');
+        expect(filePayload.containsKey('value'), isFalse);
+        expect(filePayload.containsKey('content'), isFalse);
+      },
+    );
 
     test(
       'clipboard read_file reports honest authorization decision on desktop',
