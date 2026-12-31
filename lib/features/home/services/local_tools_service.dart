@@ -700,7 +700,8 @@ class LocalToolsService {
           },
           'node_id': {
             'type': 'string',
-            'description': 'Target node from that snapshot. Required for set_text and scroll.',
+            'description':
+                'Target node from that snapshot. Required for set_text and scroll.',
           },
           'text': {
             'type': 'string',
@@ -731,7 +732,8 @@ class LocalToolsService {
     'type': 'function',
     'function': {
       'name': LocalToolNames.timeInfo,
-      'description': 'Get the current local date and time info from the device. Returns year, month, day, weekday, ISO date and time strings, timezone, UTC offset, and timestamp.',
+      'description':
+          'Get the current local date and time info from the device. Returns year, month, day, weekday, ISO date and time strings, timezone, UTC offset, and timestamp.',
       'parameters': {'type': 'object', 'properties': <String, dynamic>{}},
     },
   };
@@ -782,7 +784,8 @@ class LocalToolsService {
     'type': 'function',
     'function': {
       'name': LocalToolNames.textToSpeech,
-      'description': 'Speak text aloud to the user using the configured text-to-speech playback. Use this when the user asks you to read something aloud, or when audio output is appropriate. The tool returns after playback has been requested; audio may continue in the background. Provide natural, readable text without markdown formatting.',
+      'description':
+          'Speak text aloud to the user using the configured text-to-speech playback. Use this when the user asks you to read something aloud, or when audio output is appropriate. The tool returns after playback has been requested; audio may continue in the background. Provide natural, readable text without markdown formatting.',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -821,11 +824,13 @@ class LocalToolsService {
                 'type': {
                   'type': 'string',
                   'enum': ['single', 'multi'],
-                  'description': 'Answer type: single choice or multi choice. Defaults to single. For free-form input, omit this field or use single.',
+                  'description':
+                      'Answer type: single choice or multi choice. Defaults to single. For free-form input, omit this field or use single.',
                 },
                 'options': {
                   'type': 'array',
-                  'description': 'Optional suggested choices. Omit this field when the user should enter free-form text.',
+                  'description':
+                      'Optional suggested choices. Omit this field when the user should enter free-form text.',
                   'items': {'type': 'string'},
                 },
               },
@@ -852,7 +857,8 @@ class LocalToolsService {
         'properties': {
           'expression': {
             'type': 'string',
-            'description': 'A mathematical expression in standard notation, e.g. "(15 + 3) * 2", "2^10", "sqrt(144)"',
+            'description':
+                'A mathematical expression in standard notation, e.g. "(15 + 3) * 2", "2^10", "sqrt(144)"',
           },
         },
         'required': ['expression'],
@@ -969,16 +975,19 @@ class LocalToolsService {
           },
           'end': {
             'type': 'string',
-            'description': "End time (exclusive), same formats as 'begin'. Defaults to now.",
+            'description':
+                "End time (exclusive), same formats as 'begin'. Defaults to now.",
           },
           'range': {
             'type': 'string',
             'enum': ['today', 'week'],
-            'description': "Convenience preset, used only when 'begin' is omitted: today or week. Default today.",
+            'description':
+                "Convenience preset, used only when 'begin' is omitted: today or week. Default today.",
           },
           'top': {
             'type': 'integer',
-            'description': 'Maximum number of top apps to return, sorted by usage time. Default 10.',
+            'description':
+                'Maximum number of top apps to return, sorted by usage time. Default 10.',
           },
         },
       },
@@ -1012,11 +1021,13 @@ class LocalToolsService {
           'range': {
             'type': 'string',
             'enum': ['today', 'week', 'month'],
-            'description': "Convenience preset, used only when 'begin' is omitted: today, week, or month. Default today.",
+            'description':
+                "Convenience preset, used only when 'begin' is omitted: today, week, or month. Default today.",
           },
           'query': {
             'type': 'string',
-            'description': 'Optional keyword to filter events by title (case-insensitive substring match).',
+            'description':
+                'Optional keyword to filter events by title (case-insensitive substring match).',
           },
           'limit': {
             'type': 'integer',
@@ -1055,7 +1066,8 @@ class LocalToolsService {
           },
           'end': {
             'type': 'string',
-            'description': "End time, same formats as 'start'. Defaults to 1 hour after start.",
+            'description':
+                "End time, same formats as 'start'. Defaults to 1 hour after start.",
           },
           'all_day': {
             'type': 'boolean',
@@ -1139,16 +1151,19 @@ class LocalToolsService {
           'range': {
             'type': 'string',
             'enum': ['today', 'week', 'month'],
-            'description': "Convenience preset, used only when 'begin' is omitted: today, week, or month. Default today.",
+            'description':
+                "Convenience preset, used only when 'begin' is omitted: today, week, or month. Default today.",
           },
           'completed': {
             'type': 'string',
             'enum': ['all', 'true', 'false'],
-            'description': 'Filter by completion: all, true (completed only), or false (incomplete only). Default all.',
+            'description':
+                'Filter by completion: all, true (completed only), or false (incomplete only). Default all.',
           },
           'query': {
             'type': 'string',
-            'description': 'Optional keyword to filter reminders by title or notes (case-insensitive substring).',
+            'description':
+                'Optional keyword to filter reminders by title or notes (case-insensitive substring).',
           },
           'limit': {
             'type': 'integer',
@@ -1385,7 +1400,8 @@ class LocalToolsService {
     if (expression.isEmpty) {
       return jsonEncode({
         'error': 'empty_expression',
-        'message': 'Expression is empty. Please provide a mathematical expression in standard notation, e.g. "(15 + 3) * 2".',
+        'message':
+            'Expression is empty. Please provide a mathematical expression in standard notation, e.g. "(15 + 3) * 2".',
       });
     }
 
@@ -1399,7 +1415,8 @@ class LocalToolsService {
     } catch (e) {
       return jsonEncode({
         'error': 'parse_error',
-        'message': 'Could not parse the expression. Use standard notation, e.g. "(15 + 3) * 2".',
+        'message':
+            'Could not parse the expression. Use standard notation, e.g. "(15 + 3) * 2".',
         'detail': e.toString(),
       });
     }

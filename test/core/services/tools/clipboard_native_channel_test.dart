@@ -93,8 +93,9 @@ void main() {
       fail('channel should not be invoked for ${call.method}');
     });
 
-    final result = await service(platform: ToolPlatform.web)
-        .readHtml(authorized: true);
+    final result = await service(
+      platform: ToolPlatform.web,
+    ).readHtml(authorized: true);
 
     expect(result.allowed, isFalse);
     expect(result.value, isNull);
@@ -214,8 +215,9 @@ void main() {
     );
     expect(image.decision.reason, 'authorization_required');
 
-    final file = await service(platform: ToolPlatform.linux)
-        .readFileMetadata(authorized: false);
+    final file = await service(
+      platform: ToolPlatform.linux,
+    ).readFileMetadata(authorized: false);
     expect(file.allowed, isFalse);
     expect(file.metadata, isNull);
     expect(file.degradation, isNull);
@@ -263,8 +265,9 @@ void main() {
       'height': 480,
     });
 
-    final file = await service(platform: ToolPlatform.linux)
-        .readFileMetadata(authorized: true);
+    final file = await service(
+      platform: ToolPlatform.linux,
+    ).readFileMetadata(authorized: true);
     expect(file.allowed, isTrue);
     expect(file.degraded, isFalse);
     expect(file.metadata, {
@@ -303,8 +306,9 @@ void main() {
     mockHandler((call) async {
       throw PlatformException(code: 'clipboard_unavailable');
     });
-    final failedFile = await service(platform: ToolPlatform.linux)
-        .readFileMetadata(authorized: true);
+    final failedFile = await service(
+      platform: ToolPlatform.linux,
+    ).readFileMetadata(authorized: true);
     expect(failedFile.allowed, isTrue);
     expect(failedFile.metadata, isNull);
     expect(failedFile.degraded, isTrue);
@@ -318,8 +322,9 @@ void main() {
       mockHandler((call) async {
         fail('channel should not be invoked for ${call.method}');
       });
-      final result = await service(platform: ToolPlatform.web)
-          .readImageMetadata(authorized: true);
+      final result = await service(
+        platform: ToolPlatform.web,
+      ).readImageMetadata(authorized: true);
 
       expect(result.allowed, isFalse);
       expect(result.metadata, isNull);
