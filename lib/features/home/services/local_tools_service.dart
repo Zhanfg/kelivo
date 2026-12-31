@@ -561,6 +561,7 @@ class LocalToolsService {
     String name,
     Map<String, dynamic> args,
     Assistant? assistant, {
+    bool clipboardAuthorized = false,
     TextToSpeechStarter? onSpeakText,
   }) async {
     if (assistant == null || !assistant.localToolIds.contains(name)) {
@@ -570,7 +571,10 @@ class LocalToolsService {
       return jsonEncode(_buildTimeInfoPayload(DateTime.now()));
     }
     if (name == LocalToolNames.clipboard) {
-      return _handleClipboardTool(args);
+      return _handleClipboardTool(
+        args,
+        clipboardAuthorized: clipboardAuthorized,
+      );
     }
     if (name == LocalToolNames.textToSpeech) {
       return _handleTextToSpeechTool(args, onSpeakText);
@@ -744,8 +748,9 @@ class LocalToolsService {
           'text and only on explicit user request. describe returns the '
           'offered MIME types and kinds only, with no content. read_uri and '
           'read_html read those clipboard payloads. read_image and read_file '
-          'require visible user authorization and currently return an '
-          'authorization-required result without reading content.',
+          'require visible per-call user authorization and return metadata '
+          'only: MIME type and size, plus dimensions for images or display '
+          'name for files; they never return content or the URI.',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -1251,7 +1256,10 @@ class LocalToolsService {
     }
   }
 
-  static Future<String> _handleClipboardTool(Map<String, dynamic> args) async {
+  static Future<String> _handleClipboardTool(
+    Map<String, dynamic> args, {
+    required bool clipboardAuthorized,
+  }) async {
     final action = (args['action'] ?? '').toString();
     switch (action) {
       case 'read':
@@ -1282,15 +1290,39 @@ class LocalToolsService {
           _clipboardReadResultJson(ClipboardPayloadKind.html, result),
         );
       case 'read_image':
-        final decision = ClipboardNativeChannel().imageReadAdmission();
-        return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
+        final channel = ClipboardNativeChannel();
+        if (!clipboardAuthorized) {
+          final decision = channel.imageReadAdmission();
+          return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
+        }
+        final result = await channel.readImageMetadata(authorized: true);
+        return jsonEncode(
+          _clipboardMetadataResultJson(ClipboardPayloadKind.image, result),
+        );
       case 'read_file':
-        final decision = ClipboardNativeChannel().fileReadAdmission();
-        return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
+        final channel = ClipboardNativeChannel();
+        if (!clipboardAuthorized) {
+          final decision = channel.fileReadAdmission();
+          return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
+        }
+        final result = await channel.readFileMetadata(authorized: true);
+        return jsonEncode(
+          _clipboardMetadataResultJson(ClipboardPayloadKind.file, result),
+        );
       default:
         throw ArgumentError('unknown clipboard action: $action');
     }
   }
+
+  static Map<String, Object?> _clipboardMetadataResultJson(
+    ClipboardPayloadKind kind,
+    ClipboardMetadataResult result,
+  ) => {
+    'kind': kind.name,
+    'metadata': result.metadata,
+    'decision': result.decision.toJson(),
+    if (result.degradation != null) 'degradation': result.degradation!.toJson(),
+  };
 
   static Map<String, Object?> _clipboardReadResultJson(
     ClipboardPayloadKind kind,

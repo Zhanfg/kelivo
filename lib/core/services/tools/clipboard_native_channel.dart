@@ -84,17 +84,99 @@ final class ClipboardNativeChannel {
     authorized: authorized,
   );
 
-  /// Image reads are not implemented in this delivery; admission only.
+  /// Reads image metadata without content bytes or the clipboard URI.
+  Future<ClipboardMetadataResult> readImageMetadata({
+    required bool authorized,
+  }) => _readMetadata(
+    kind: ClipboardPayloadKind.image,
+    method: 'readImageMeta',
+    authorized: authorized,
+  );
+
+  /// Reads file metadata without content bytes or the clipboard URI.
+  Future<ClipboardMetadataResult> readFileMetadata({
+    required bool authorized,
+  }) => _readMetadata(
+    kind: ClipboardPayloadKind.file,
+    method: 'readFileMeta',
+    authorized: authorized,
+  );
+
+  /// Admission for image reads without invoking the native channel.
   ClipboardReadDecision imageReadAdmission() => _contract.evaluateRead(
     platform: _platform,
     kind: ClipboardPayloadKind.image,
   );
 
-  /// File reads are not implemented in this delivery; admission only.
+  /// Admission for file reads without invoking the native channel.
   ClipboardReadDecision fileReadAdmission() => _contract.evaluateRead(
     platform: _platform,
     kind: ClipboardPayloadKind.file,
   );
+
+  static const Set<String> _metadataKeys = {
+    'mimeType',
+    'size',
+    'displayName',
+    'width',
+    'height',
+  };
+
+  Map<String, Object?> _metadataFrom(Map<Object?, Object?> raw) {
+    final metadata = <String, Object?>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      if (key is String && _metadataKeys.contains(key)) {
+        metadata[key] = entry.value;
+      }
+    }
+    return Map<String, Object?>.unmodifiable(metadata);
+  }
+
+  Future<ClipboardMetadataResult> _readMetadata({
+    required ClipboardPayloadKind kind,
+    required String method,
+    required bool authorized,
+  }) async {
+    final decision = _contract.evaluateRead(
+      platform: _platform,
+      kind: kind,
+      authorized: authorized,
+    );
+    if (!decision.allowed) {
+      return ClipboardMetadataResult(decision: decision);
+    }
+    try {
+      final raw = await _channel.invokeMethod<Object?>(method);
+      return ClipboardMetadataResult(
+        decision: decision,
+        metadata: raw is Map
+            ? _metadataFrom(raw.cast<Object?, Object?>())
+            : null,
+      );
+    } on MissingPluginException {
+      return ClipboardMetadataResult(
+        decision: decision,
+        degradation: _degradation(
+          requestedKind: kind,
+          code: 'native_channel_unavailable',
+          message:
+              'Clipboard native channel is unavailable on ${_platform.name}.',
+        ),
+      );
+    } on PlatformException catch (error) {
+      return ClipboardMetadataResult(
+        decision: decision,
+        degradation: _degradation(
+          requestedKind: kind,
+          code: 'native_channel_error',
+          message:
+              'Clipboard ${kind.name} read failed on ${_platform.name}: '
+              '${error.code}.',
+        ),
+      );
+    }
+  }
 
   Future<ClipboardReadResult> _read({
     required ClipboardPayloadKind kind,
@@ -182,6 +264,23 @@ final class ClipboardDescription {
     'kinds': [for (final kind in kinds) kind.name],
     if (degradation != null) 'degradation': degradation!.toJson(),
   };
+}
+
+/// Non-throwing result for an image or file clipboard metadata read.
+final class ClipboardMetadataResult {
+  const ClipboardMetadataResult({
+    required this.decision,
+    this.metadata,
+    this.degradation,
+  });
+
+  final ClipboardReadDecision decision;
+  final Map<String, Object?>? metadata;
+  final ClipboardDegradation? degradation;
+
+  bool get allowed => decision.allowed;
+  bool get hasMetadata => metadata != null;
+  bool get degraded => degradation != null;
 }
 
 /// Non-throwing result for an HTML or URI clipboard read.

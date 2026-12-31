@@ -198,4 +198,139 @@ void main() {
     expect(html.degradation!.supported, isFalse);
     expect(html.degradation!.requestedKind, ClipboardPayloadKind.html);
   });
+
+  test('unauthorized metadata reads do not invoke the channel', () async {
+    mockHandler((call) async {
+      fail('channel should not be invoked for ${call.method}');
+    });
+    final clipboard = service();
+
+    final image = await clipboard.readImageMetadata(authorized: false);
+    expect(image.allowed, isFalse);
+    expect(image.metadata, isNull);
+    expect(image.degradation, isNull);
+    expect(
+      image.decision.admission,
+      ClipboardReadAdmission.authorizationRequired,
+    );
+    expect(image.decision.reason, 'authorization_required');
+
+    final file = await service(
+      platform: ToolPlatform.linux,
+    ).readFileMetadata(authorized: false);
+    expect(file.allowed, isFalse);
+    expect(file.metadata, isNull);
+    expect(file.degradation, isNull);
+    expect(
+      file.decision.admission,
+      ClipboardReadAdmission.authorizationRequired,
+    );
+    expect(file.decision.reason, 'authorization_required');
+    expect(calls, isEmpty);
+  });
+
+  test('authorized metadata reads return parsed metadata only', () async {
+    mockHandler((call) async {
+      switch (call.method) {
+        case 'readImageMeta':
+          return <String, Object?>{
+            'mimeType': 'image/png',
+            'size': 2048,
+            'width': 640,
+            'height': 480,
+            'uri': 'content://secret/image',
+            'content': 'bytes',
+          };
+        case 'readFileMeta':
+          return <String, Object?>{
+            'mimeType': 'application/pdf',
+            'size': 4096,
+            'displayName': 'report.pdf',
+            'uri': 'content://secret/file',
+            'content': 'bytes',
+          };
+        default:
+          fail('Unexpected platform call: ${call.method}');
+      }
+    });
+    final clipboard = service();
+
+    final image = await clipboard.readImageMetadata(authorized: true);
+    expect(image.allowed, isTrue);
+    expect(image.degraded, isFalse);
+    expect(image.metadata, {
+      'mimeType': 'image/png',
+      'size': 2048,
+      'width': 640,
+      'height': 480,
+    });
+
+    final file = await service(
+      platform: ToolPlatform.linux,
+    ).readFileMetadata(authorized: true);
+    expect(file.allowed, isTrue);
+    expect(file.degraded, isFalse);
+    expect(file.metadata, {
+      'mimeType': 'application/pdf',
+      'size': 4096,
+      'displayName': 'report.pdf',
+    });
+    expect(file.metadata!.containsKey('content'), isFalse);
+    expect(file.metadata!.containsKey('uri'), isFalse);
+    expect(calls, ['readImageMeta', 'readFileMeta']);
+  });
+
+  test('authorized metadata read maps absent metadata to null', () async {
+    mockHandler((call) async => null);
+    final result = await service().readImageMetadata(authorized: true);
+
+    expect(result.allowed, isTrue);
+    expect(result.hasMetadata, isFalse);
+    expect(result.metadata, isNull);
+    expect(result.degraded, isFalse);
+  });
+
+  test('metadata reads degrade on channel failures', () async {
+    mockHandler((call) async {
+      throw MissingPluginException('not registered');
+    });
+    final clipboard = service();
+
+    final missingImage = await clipboard.readImageMetadata(authorized: true);
+    expect(missingImage.allowed, isTrue);
+    expect(missingImage.metadata, isNull);
+    expect(missingImage.degraded, isTrue);
+    expect(missingImage.degradation!.code, 'native_channel_unavailable');
+    expect(missingImage.degradation!.requestedKind, ClipboardPayloadKind.image);
+
+    mockHandler((call) async {
+      throw PlatformException(code: 'clipboard_unavailable');
+    });
+    final failedFile = await service(
+      platform: ToolPlatform.linux,
+    ).readFileMetadata(authorized: true);
+    expect(failedFile.allowed, isTrue);
+    expect(failedFile.metadata, isNull);
+    expect(failedFile.degraded, isTrue);
+    expect(failedFile.degradation!.code, 'native_channel_error');
+    expect(failedFile.degradation!.requestedKind, ClipboardPayloadKind.file);
+  });
+
+  test(
+    'unsupported metadata read returns contract decision without call',
+    () async {
+      mockHandler((call) async {
+        fail('channel should not be invoked for ${call.method}');
+      });
+      final result = await service(
+        platform: ToolPlatform.web,
+      ).readImageMetadata(authorized: true);
+
+      expect(result.allowed, isFalse);
+      expect(result.metadata, isNull);
+      expect(result.degradation, isNull);
+      expect(result.decision.admission, ClipboardReadAdmission.unsupported);
+      expect(calls, isEmpty);
+    },
+  );
 }

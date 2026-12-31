@@ -8,6 +8,7 @@ import 'package:Kelivo/core/models/image_context.dart';
 import 'package:Kelivo/core/services/api/request_image_context.dart';
 import 'package:Kelivo/core/services/api/tool_call_cancellation.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,7 @@ import 'package:Kelivo/core/providers/mcp_provider.dart';
 import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/services/mcp/mcp_tool_service.dart';
 import 'package:Kelivo/core/services/search/search_tool_service.dart';
+import 'package:Kelivo/core/services/tools/clipboard_native_channel.dart';
 import 'package:Kelivo/utils/mcp_structured_image.dart';
 import 'package:Kelivo/features/home/services/local_tools_service.dart';
 import 'package:Kelivo/features/home/services/tool_approval_service.dart';
@@ -935,6 +937,135 @@ void main() {
         },
       );
     }
+  });
+
+  group('ToolHandlerService clipboard metadata authorization', () {
+    testWidgets(
+      'clipboard read_image requires visible approval even in full access',
+      (tester) async {
+        final assistants = AssistantProvider(
+          preferences: createBusinessTestPreferences(),
+        );
+        final settings = SettingsProvider(createBusinessTestPreferences());
+        final mcp = McpProvider(preferences: createBusinessTestPreferences());
+        final tools = McpToolService();
+        final approvals = ToolApprovalService();
+        final chat = _PermissionChat(
+          Conversation(
+            id: 'conv-1',
+            title: 'Chat',
+            extras: ToolPermissionMode.fullAccess.applyTo({}),
+          ),
+        );
+        addTearDown(assistants.dispose);
+        addTearDown(settings.dispose);
+        addTearDown(mcp.dispose);
+        addTearDown(tools.dispose);
+        addTearDown(approvals.dispose);
+        addTearDown(chat.dispose);
+        await assistants.loaded;
+        await settings.loaded;
+        final id = await assistants.addAssistant(name: 'Clipboard');
+        await assistants.setCurrentAssistant(id);
+        await assistants.updateAssistant(
+          assistants
+              .getById(id)!
+              .copyWith(localToolIds: [LocalToolNames.clipboard]),
+        );
+        chat.conversation = chat.conversation.copyWith(assistantId: id);
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+              ChangeNotifierProvider<ChatService>.value(value: chat),
+              ChangeNotifierProvider<AssistantProvider>.value(
+                value: assistants,
+              ),
+              ChangeNotifierProvider<McpProvider>.value(value: mcp),
+              ChangeNotifierProvider<McpToolService>.value(value: tools),
+            ],
+            child: const SizedBox.shrink(),
+          ),
+        );
+        final handler =
+            ToolHandlerService(
+              contextProvider: tester.element(find.byType(SizedBox)),
+            ).buildToolCallHandler(
+              settings,
+              assistants.getById(id),
+              approvalService: approvals,
+              conversationId: 'conv-1',
+            )!;
+        const channel = MethodChannel(ClipboardNativeChannel.channelName);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final nativeCalls = <String>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'readImageMeta') {
+            nativeCalls.add(call.method);
+            return const <String, Object?>{
+              'mimeType': 'image/png',
+              'size': 2048,
+              'width': 640,
+              'height': 480,
+            };
+          }
+          fail('Unexpected platform call: ${call.method}');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        try {
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+          final approvedFuture = handler(LocalToolNames.clipboard, const {
+            'action': 'read_image',
+          }, toolCallId: 'clip-image');
+          await tester.pump();
+          final pending = approvals.pendingFor(
+            toolCallId: 'clip-image',
+            conversationId: 'conv-1',
+          );
+          expect(pending, isNotNull);
+          expect(pending!.allowFullAccess, isFalse);
+          expect(nativeCalls, isEmpty);
+          approvals.approve('clip-image', conversationId: 'conv-1');
+          final approved = ClientToolResult.fromHandler(await approvedFuture);
+          final payload = jsonDecode(approved.content) as Map<String, dynamic>;
+          expect(payload['kind'], 'image');
+          expect(payload['metadata'], {
+            'mimeType': 'image/png',
+            'size': 2048,
+            'width': 640,
+            'height': 480,
+          });
+          expect(
+            (payload['decision'] as Map<String, dynamic>)['admission'],
+            'allowed',
+          );
+          expect(payload.containsKey('degradation'), isFalse);
+          expect(payload.containsKey('content'), isFalse);
+          expect(approved.metadata?['toolPermission'], isNull);
+          expect(nativeCalls, ['readImageMeta']);
+
+          final deniedFuture = handler(LocalToolNames.clipboard, const {
+            'action': 'read_image',
+          }, toolCallId: 'clip-denied');
+          await tester.pump();
+          expect(
+            approvals.pendingFor(
+              toolCallId: 'clip-denied',
+              conversationId: 'conv-1',
+            ),
+            isNotNull,
+          );
+          approvals.deny('clip-denied', conversationId: 'conv-1');
+          final denied = ClientToolResult.fromHandler(await deniedFuture);
+          expect(denied.metadata?['toolPermissionError'], 'approval_denied');
+          expect(denied.content, contains('approval_denied'));
+          expect(nativeCalls, ['readImageMeta']);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
   });
 
   group('ToolHandlerService schema overrides', () {

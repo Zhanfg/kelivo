@@ -491,6 +491,139 @@ void main() {
     );
 
     test(
+      'clipboard definition describes visible authorization and metadata only',
+      () {
+        final definition = LocalToolsService.definitionFor(
+          LocalToolNames.clipboard,
+        );
+        final description =
+            (definition['function'] as Map)['description'] as String;
+        expect(description, contains('visible per-call user authorization'));
+        expect(description, contains('metadata only'));
+        expect(description, contains('never return content'));
+      },
+    );
+
+    test(
+      'authorized clipboard read_image and read_file return metadata only',
+      () async {
+        const channel = MethodChannel(ClipboardNativeChannel.channelName);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'readImageMeta':
+              return const <String, Object?>{
+                'mimeType': 'image/png',
+                'size': 2048,
+                'width': 640,
+                'height': 480,
+              };
+            case 'readFileMeta':
+              return const <String, Object?>{
+                'mimeType': 'application/pdf',
+                'size': 4096,
+                'displayName': 'report.pdf',
+              };
+            default:
+              fail('Unexpected platform call: ${call.method}');
+          }
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        final imageResult = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_image'},
+          localToolsAssistant,
+          clipboardAuthorized: true,
+        );
+        final imagePayload = jsonDecode(imageResult!) as Map<String, dynamic>;
+        expect(imagePayload, {
+          'kind': 'image',
+          'metadata': {
+            'mimeType': 'image/png',
+            'size': 2048,
+            'width': 640,
+            'height': 480,
+          },
+          'decision': {
+            'kind': 'image',
+            'admission': 'allowed',
+            'allowed': true,
+            'reason': 'allowed',
+          },
+        });
+        expect(imagePayload.containsKey('degradation'), isFalse);
+        expect(imagePayload.containsKey('content'), isFalse);
+        expect(imagePayload.containsKey('value'), isFalse);
+        expect(imagePayload.containsKey('uri'), isFalse);
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final fileResult = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_file'},
+          localToolsAssistant,
+          clipboardAuthorized: true,
+        );
+        final filePayload = jsonDecode(fileResult!) as Map<String, dynamic>;
+        expect(filePayload, {
+          'kind': 'file',
+          'metadata': {
+            'mimeType': 'application/pdf',
+            'size': 4096,
+            'displayName': 'report.pdf',
+          },
+          'decision': {
+            'kind': 'file',
+            'admission': 'allowed',
+            'allowed': true,
+            'reason': 'allowed',
+          },
+        });
+        expect(filePayload.containsKey('degradation'), isFalse);
+        expect(filePayload.containsKey('content'), isFalse);
+        expect(filePayload.containsKey('value'), isFalse);
+        expect(filePayload.containsKey('uri'), isFalse);
+      },
+    );
+
+    test(
+      'authorized clipboard metadata read includes degradation when channel fails',
+      () async {
+        const channel = MethodChannel(ClipboardNativeChannel.channelName);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          throw MissingPluginException('not registered');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        final result = await LocalToolsService.tryHandleToolCall(
+          LocalToolNames.clipboard,
+          const {'action': 'read_image'},
+          localToolsAssistant,
+          clipboardAuthorized: true,
+        );
+        final payload = jsonDecode(result!) as Map<String, dynamic>;
+        expect(payload['kind'], 'image');
+        expect(payload['metadata'], isNull);
+        expect(
+          (payload['decision'] as Map<String, dynamic>)['allowed'],
+          isTrue,
+        );
+        final degradation = payload['degradation'] as Map<String, dynamic>;
+        expect(degradation['supported'], isFalse);
+        expect(degradation['code'], 'native_channel_unavailable');
+        expect(payload.containsKey('content'), isFalse);
+        expect(payload.containsKey('value'), isFalse);
+      },
+    );
+
+    test(
       'clipboard read_file reports honest authorization decision on desktop',
       () async {
         const channel = MethodChannel(ClipboardNativeChannel.channelName);

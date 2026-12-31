@@ -1031,10 +1031,28 @@ class ToolHandlerService {
           }
 
           // Local tools
+          var clipboardAuthorized = false;
+          if (name == LocalToolNames.clipboard &&
+              (args['action'] == 'read_image' ||
+                  args['action'] == 'read_file') &&
+              assistant != null &&
+              assistantProvider
+                      .getById(assistant.id)
+                      ?.localToolIds
+                      .contains(name) ==
+                  true) {
+            await permission.authorize(
+              needed: true,
+              allowFullAccess: false,
+              arguments: args,
+            );
+            clipboardAuthorized = true;
+          }
           final localResult = await LocalToolsService.tryHandleToolCall(
             name,
             args,
             assistant,
+            clipboardAuthorized: clipboardAuthorized,
             onSpeakText: (text) async {
               final tts = contextProvider.read<TtsProvider>();
               if (!tts.isAvailable) {
