@@ -313,6 +313,65 @@ void main() {
     });
 
     test(
+      'redacts each sensitive pattern while preserving surrounding text',
+      () {
+        const cases = <String, String>{
+          'before password=fakeSecret123 after':
+              'before password=[redacted] after',
+          'before api_key: sk-live-fake1234567890 after':
+              'before api_key: [redacted] after',
+          'before Authorization: Bearer fakeToken123456 after':
+              'before Authorization: [redacted] after',
+          'before ghp_1234567890abcdef after': 'before [redacted] after',
+          'before eyJabcdefgh.abcdefgh.abcdefgh after':
+              'before [redacted] after',
+          'before https://fakeuser:fakePass123@example.com/path after':
+              'before [redacted]example.com/path after',
+          'x -----BEGIN PRIVATE KEY-----\nBODY y': 'x [redacted]',
+        };
+        for (final entry in cases.entries) {
+          expect(
+            contract.redactSensitiveContent(entry.key),
+            entry.value,
+            reason: entry.key,
+          );
+        }
+      },
+    );
+
+    test('redacts a full private key block including the base64 body', () {
+      const content =
+          'before\n'
+          '-----BEGIN RSA PRIVATE KEY-----\n'
+          'MIIEfakeBodyLineOne\n'
+          'MIIEfakeBodyLineTwo==\n'
+          '-----END RSA PRIVATE KEY-----\n'
+          'after';
+      final redacted = contract.redactSensitiveContent(content);
+      expect(redacted, 'before\n[redacted]\nafter');
+      expect(redacted, isNot(contains('MIIEfakeBody')));
+      expect(redacted, isNot(contains('BEGIN RSA PRIVATE KEY')));
+      expect(redacted, isNot(contains('END RSA PRIVATE KEY')));
+    });
+
+    test('redacts an unterminated private key block to end of content', () {
+      const content =
+          'before\n'
+          '-----BEGIN PRIVATE KEY-----\n'
+          'MIIEfakeBodyLineOne\n'
+          'MIIEfakeBodyLineTwo==';
+      final redacted = contract.redactSensitiveContent(content);
+      expect(redacted, 'before\n[redacted]');
+      expect(redacted, isNot(contains('MIIEfakeBody')));
+    });
+
+    test('leaves non-sensitive text untouched when redacting', () {
+      const content = 'Hello https://example.com/path password reset later';
+      expect(contract.redactSensitiveContent(content), content);
+      expect(contract.redactSensitiveContent(''), '');
+    });
+
+    test(
       'requires discarding temporary artifacts for image and file payloads',
       () {
         for (final kind in [

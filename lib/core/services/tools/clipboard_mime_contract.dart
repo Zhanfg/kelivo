@@ -199,8 +199,13 @@ final class ClipboardMimeContract {
     r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----',
     caseSensitive: false,
   );
+  static final RegExp _privateKeyBlock = RegExp(
+    r'-----BEGIN ([A-Z0-9 ]*?)PRIVATE KEY-----'
+    r'(?:[\s\S]*?-----END \1PRIVATE KEY-----|[\s\S]*$)',
+    caseSensitive: false,
+  );
   static final RegExp _credentialAssignment = RegExp(
-    r'\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token)\s*[:=]\s*\S+',
+    r'\b((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token)\s*[:=]\s*)\S+',
     caseSensitive: false,
   );
   static final RegExp _authorizationScheme = RegExp(
@@ -309,6 +314,30 @@ final class ClipboardMimeContract {
         _knownKeyPrefix.hasMatch(content) ||
         _jwt.hasMatch(content) ||
         _urlCredentials.hasMatch(content);
+  }
+
+  /// Fixed placeholder replacing every detected sensitive span.
+  static const String redactionPlaceholder = '[redacted]';
+
+  /// Replaces every detected sensitive span in [content] with
+  /// [redactionPlaceholder] while preserving surrounding text.
+  ///
+  /// Credential assignments keep the key name and separator visible
+  /// (`password=[redacted]`). A private key block is replaced in full, from
+  /// its `BEGIN` header through the matching `END` line (inclusive). An
+  /// unterminated block is redacted through the end of the content.
+  String redactSensitiveContent(String content) {
+    if (content.isEmpty) return content;
+    var redacted = content.replaceAll(_privateKeyBlock, redactionPlaceholder);
+    redacted = redacted.replaceAllMapped(
+      _credentialAssignment,
+      (match) => '${match.group(1)}$redactionPlaceholder',
+    );
+    redacted = redacted.replaceAll(_authorizationScheme, redactionPlaceholder);
+    redacted = redacted.replaceAll(_knownKeyPrefix, redactionPlaceholder);
+    redacted = redacted.replaceAll(_jwt, redactionPlaceholder);
+    redacted = redacted.replaceAll(_urlCredentials, redactionPlaceholder);
+    return redacted;
   }
 
   /// Decides which cleanup must happen before content reaches the model.
