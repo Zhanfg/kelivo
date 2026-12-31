@@ -3,15 +3,19 @@ import '../../../core/models/usage_event.dart';
 import '../../../utils/kelivo_file_uri.dart';
 import '../../../core/services/api/request_image_context.dart';
 import '../../../core/services/api/request_tool_declarations.dart';
+
 import 'package:Kelivo/core/services/conversation_tool_permissions.dart';
 import 'package:Kelivo/core/models/tool_permission_mode.dart';
 import 'package:Kelivo/utils/mcp_structured_image.dart';
+
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:crypto/crypto.dart' show sha256;
 
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
+
 import '../../../core/models/assistant.dart';
 import '../../../core/models/reasoning_request.dart';
 import '../../../core/providers/assistant_provider.dart';
@@ -758,9 +762,8 @@ class ToolHandlerService {
                       RequestToolDeclarations.current!.advertisedName(name) !=
                           null),
               readState: () {
-                final state = ConversationToolPermissions.forChat(
-                  chat,
-                ).read(conversationId);
+                final state = ConversationToolPermissions.forChat(chat)
+                    .read(conversationId);
                 return unattended && state != null
                     ? ToolPermissionState(
                         assistantId: state.assistantId,
@@ -934,8 +937,7 @@ class ToolHandlerService {
                 conversationId == null) {
               return _toolError(
                 error: 'permission_denied',
-                message:
-                    'Browser control is disabled for this assistant or conversation.',
+                message: 'Browser control is disabled for this assistant or conversation.',
                 tool: name,
               );
             }
@@ -1031,10 +1033,28 @@ class ToolHandlerService {
           }
 
           // Local tools
+          var clipboardAuthorized = false;
+          if (name == LocalToolNames.clipboard &&
+              (args['action'] == 'read_image' ||
+                  args['action'] == 'read_file') &&
+              assistant != null &&
+              assistantProvider
+                      .getById(assistant.id)
+                      ?.localToolIds
+                      .contains(name) ==
+                  true) {
+            await permission.authorize(
+              needed: true,
+              allowFullAccess: false,
+              arguments: args,
+            );
+            clipboardAuthorized = true;
+          }
           final localResult = await LocalToolsService.tryHandleToolCall(
             name,
             args,
             assistant,
+            clipboardAuthorized: clipboardAuthorized,
             onSpeakText: (text) async {
               final tts = contextProvider.read<TtsProvider>();
               if (!tts.isAvailable) {
@@ -1117,8 +1137,7 @@ class ToolHandlerService {
             error: 'execution_error',
             message: e.toString(),
             tool: name,
-            instruction:
-                'The tool execution failed unexpectedly. You may try again with different parameters or inform the user about the issue.',
+            instruction: 'The tool execution failed unexpectedly. You may try again with different parameters or inform the user about the issue.',
           );
         }
       }
@@ -1267,8 +1286,7 @@ class ToolHandlerService {
             error: 'memory_not_found',
             message: 'No memory record was found for id $id.',
             tool: name,
-            instruction:
-                'Use the available memory records shown in context, or create a new memory instead of editing a missing one.',
+            instruction: 'Use the available memory records shown in context, or create a new memory instead of editing a missing one.',
           );
         }
         return m.content;
@@ -1287,8 +1305,7 @@ class ToolHandlerService {
             error: 'memory_not_found',
             message: 'No memory record was found for id $id.',
             tool: name,
-            instruction:
-                'Use the available memory records shown in context, or skip deleting a missing memory.',
+            instruction: 'Use the available memory records shown in context, or skip deleting a missing memory.',
           );
         }
         return 'deleted';
@@ -1298,8 +1315,7 @@ class ToolHandlerService {
         error: 'memory_execution_error',
         message: e.toString(),
         tool: name,
-        instruction:
-            'The memory tool failed. Retry only after correcting the parameters, or inform the user about the issue.',
+        instruction: 'The memory tool failed. Retry only after correcting the parameters, or inform the user about the issue.',
       );
     }
 
