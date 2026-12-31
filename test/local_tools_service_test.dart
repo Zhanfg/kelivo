@@ -372,54 +372,51 @@ void main() {
       });
     });
 
-    test(
-      'clipboard read_uri and read_html redact sensitive values '
-      'and report cleanup',
-      () async {
-        const channel = MethodChannel(ClipboardNativeChannel.channelName);
-        final messenger =
-            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-        messenger.setMockMethodCallHandler(channel, (call) async {
-          switch (call.method) {
-            case 'readUri':
-              return 'https://fakeuser:fakePass123@example.com/page';
-            case 'readHtml':
-              return '<p>Authorization: Bearer fakeToken123456</p>';
-            default:
-              fail('Unexpected platform call: ${call.method}');
-          }
-        });
-        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    test('clipboard read_uri and read_html redact sensitive values '
+        'and report cleanup', () async {
+      const channel = MethodChannel(ClipboardNativeChannel.channelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'readUri':
+            return 'https://fakeuser:fakePass123@example.com/page';
+          case 'readHtml':
+            return '<p>Authorization: Bearer fakeToken123456</p>';
+          default:
+            fail('Unexpected platform call: ${call.method}');
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-        final uriResult = await LocalToolsService.tryHandleToolCall(
-          LocalToolNames.clipboard,
-          const {'action': 'read_uri'},
-          localToolsAssistant,
-        );
-        expect(uriResult, isNot(contains('fakePass123')));
-        final uriPayload = jsonDecode(uriResult!) as Map<String, dynamic>;
-        expect(uriPayload['kind'], 'uri');
-        expect(uriPayload['value'], '[redacted]example.com/page');
-        expect(uriPayload['cleanup'], {
-          'action': 'redactSensitiveText',
-          'reason': 'sensitive_text_detected',
-        });
+      final uriResult = await LocalToolsService.tryHandleToolCall(
+        LocalToolNames.clipboard,
+        const {'action': 'read_uri'},
+        localToolsAssistant,
+      );
+      expect(uriResult, isNot(contains('fakePass123')));
+      final uriPayload = jsonDecode(uriResult!) as Map<String, dynamic>;
+      expect(uriPayload['kind'], 'uri');
+      expect(uriPayload['value'], '[redacted]example.com/page');
+      expect(uriPayload['cleanup'], {
+        'action': 'redactSensitiveText',
+        'reason': 'sensitive_text_detected',
+      });
 
-        final htmlResult = await LocalToolsService.tryHandleToolCall(
-          LocalToolNames.clipboard,
-          const {'action': 'read_html'},
-          localToolsAssistant,
-        );
-        expect(htmlResult, isNot(contains('fakeToken123456')));
-        final htmlPayload = jsonDecode(htmlResult!) as Map<String, dynamic>;
-        expect(htmlPayload['kind'], 'html');
-        expect(htmlPayload['value'], '<p>Authorization: [redacted]</p>');
-        expect(htmlPayload['cleanup'], {
-          'action': 'redactSensitiveText',
-          'reason': 'sensitive_text_detected',
-        });
-      },
-    );
+      final htmlResult = await LocalToolsService.tryHandleToolCall(
+        LocalToolNames.clipboard,
+        const {'action': 'read_html'},
+        localToolsAssistant,
+      );
+      expect(htmlResult, isNot(contains('fakeToken123456')));
+      final htmlPayload = jsonDecode(htmlResult!) as Map<String, dynamic>;
+      expect(htmlPayload['kind'], 'html');
+      expect(htmlPayload['value'], '<p>Authorization: [redacted]</p>');
+      expect(htmlPayload['cleanup'], {
+        'action': 'redactSensitiveText',
+        'reason': 'sensitive_text_detected',
+      });
+    });
 
     test(
       'clipboard read_uri and read_html shape kind, value and decision',
