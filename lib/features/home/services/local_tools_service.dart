@@ -9,6 +9,8 @@ import '../../../core/models/health_data_type.dart';
 import '../../../core/services/browser/browser_tools_service.dart';
 import '../../../core/services/media/chat_image_options.dart';
 import '../../../core/services/media/media_request.dart';
+import '../../../core/services/tools/clipboard_mime_contract.dart';
+import '../../../core/services/tools/clipboard_native_channel.dart';
 import '../../../core/services/tools/generate_image_tool.dart';
 import 'calculator_service.dart';
 import '../../../core/services/app_control/command.dart';
@@ -737,14 +739,30 @@ class LocalToolsService {
     'function': {
       'name': LocalToolNames.clipboard,
       'description':
-          'Read or write plain text from the device clipboard. Use action: read or write. For write, provide text. Do NOT write to the clipboard unless the user has explicitly requested it.',
+          'Read or write plain text from the device clipboard. Use action: '
+          'read or write. For write, provide text; write only writes plain '
+          'text and only on explicit user request. describe returns the '
+          'offered MIME types and kinds only, with no content. read_uri and '
+          'read_html read those clipboard payloads. read_image and read_file '
+          'require visible user authorization and currently return an '
+          'authorization-required result without reading content.',
       'parameters': {
         'type': 'object',
         'properties': {
           'action': {
             'type': 'string',
-            'enum': ['read', 'write'],
-            'description': 'Operation to perform: read or write',
+            'enum': [
+              'read',
+              'write',
+              'describe',
+              'read_uri',
+              'read_html',
+              'read_image',
+              'read_file',
+            ],
+            'description':
+                'Operation to perform: read, write, describe, read_uri, '
+                'read_html, read_image, or read_file',
           },
           'text': {
             'type': 'string',
@@ -1246,10 +1264,51 @@ class LocalToolsService {
         }
         await Clipboard.setData(ClipboardData(text: text));
         return jsonEncode({'success': true, 'text': text});
+      case 'describe':
+        final description = await ClipboardNativeChannel().describe();
+        return jsonEncode(description.toJson());
+      case 'read_uri':
+        final result = await ClipboardNativeChannel().readUri(
+          authorized: false,
+        );
+        return jsonEncode(
+          _clipboardReadResultJson(ClipboardPayloadKind.uri, result),
+        );
+      case 'read_html':
+        final result = await ClipboardNativeChannel().readHtml(
+          authorized: false,
+        );
+        return jsonEncode(
+          _clipboardReadResultJson(ClipboardPayloadKind.html, result),
+        );
+      case 'read_image':
+        final decision = ClipboardNativeChannel().imageReadAdmission();
+        return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
+      case 'read_file':
+        final decision = ClipboardNativeChannel().fileReadAdmission();
+        return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
       default:
         throw ArgumentError('unknown clipboard action: $action');
     }
   }
+
+  static Map<String, Object?> _clipboardReadResultJson(
+    ClipboardPayloadKind kind,
+    ClipboardReadResult result,
+  ) => {
+    'kind': kind.name,
+    'value': result.value,
+    'decision': result.decision.toJson(),
+    if (result.degradation != null) 'degradation': result.degradation!.toJson(),
+  };
+
+  static Map<String, Object?> _clipboardAuthorizationRequiredJson(
+    ClipboardReadDecision decision,
+  ) => {
+    'error': 'authorization_required',
+    'kind': decision.kind.name,
+    'decision': decision.toJson(),
+  };
 
   static Future<String> _handleTextToSpeechTool(
     Map<String, dynamic> args,
