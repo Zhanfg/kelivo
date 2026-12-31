@@ -1012,55 +1012,58 @@ void main() {
           fail('Unexpected platform call: ${call.method}');
         });
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        try {
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
-        final approvedFuture = handler(LocalToolNames.clipboard, const {
-          'action': 'read_image',
-        }, toolCallId: 'clip-image');
-        await tester.pump();
-        final pending = approvals.pendingFor(
-          toolCallId: 'clip-image',
-          conversationId: 'conv-1',
-        );
-        expect(pending, isNotNull);
-        expect(pending!.allowFullAccess, isFalse);
-        expect(nativeCalls, isEmpty);
-        approvals.approve('clip-image', conversationId: 'conv-1');
-        final approved = ClientToolResult.fromHandler(await approvedFuture);
-        final payload = jsonDecode(approved.content) as Map<String, dynamic>;
-        expect(payload['kind'], 'image');
-        expect(payload['metadata'], {
-          'mimeType': 'image/png',
-          'size': 2048,
-          'width': 640,
-          'height': 480,
-        });
-        expect(
-          (payload['decision'] as Map<String, dynamic>)['admission'],
-          'allowed',
-        );
-        expect(payload.containsKey('degradation'), isFalse);
-        expect(payload.containsKey('content'), isFalse);
-        expect(approved.metadata?['toolPermission'], isNull);
-        expect(nativeCalls, ['readImageMeta']);
-
-        final deniedFuture = handler(LocalToolNames.clipboard, const {
-          'action': 'read_image',
-        }, toolCallId: 'clip-denied');
-        await tester.pump();
-        expect(
-          approvals.pendingFor(
-            toolCallId: 'clip-denied',
+          final approvedFuture = handler(LocalToolNames.clipboard, const {
+            'action': 'read_image',
+          }, toolCallId: 'clip-image');
+          await tester.pump();
+          final pending = approvals.pendingFor(
+            toolCallId: 'clip-image',
             conversationId: 'conv-1',
-          ),
-          isNotNull,
-        );
-        approvals.deny('clip-denied', conversationId: 'conv-1');
-        final denied = ClientToolResult.fromHandler(await deniedFuture);
-        expect(denied.metadata?['toolPermissionError'], 'approval_denied');
-        expect(denied.content, contains('approval_denied'));
-        expect(nativeCalls, ['readImageMeta']);
+          );
+          expect(pending, isNotNull);
+          expect(pending!.allowFullAccess, isFalse);
+          expect(nativeCalls, isEmpty);
+          approvals.approve('clip-image', conversationId: 'conv-1');
+          final approved = ClientToolResult.fromHandler(await approvedFuture);
+          final payload = jsonDecode(approved.content) as Map<String, dynamic>;
+          expect(payload['kind'], 'image');
+          expect(payload['metadata'], {
+            'mimeType': 'image/png',
+            'size': 2048,
+            'width': 640,
+            'height': 480,
+          });
+          expect(
+            (payload['decision'] as Map<String, dynamic>)['admission'],
+            'allowed',
+          );
+          expect(payload.containsKey('degradation'), isFalse);
+          expect(payload.containsKey('content'), isFalse);
+          expect(approved.metadata?['toolPermission'], isNull);
+          expect(nativeCalls, ['readImageMeta']);
+
+          final deniedFuture = handler(LocalToolNames.clipboard, const {
+            'action': 'read_image',
+          }, toolCallId: 'clip-denied');
+          await tester.pump();
+          expect(
+            approvals.pendingFor(
+              toolCallId: 'clip-denied',
+              conversationId: 'conv-1',
+            ),
+            isNotNull,
+          );
+          approvals.deny('clip-denied', conversationId: 'conv-1');
+          final denied = ClientToolResult.fromHandler(await deniedFuture);
+          expect(denied.metadata?['toolPermissionError'], 'approval_denied');
+          expect(denied.content, contains('approval_denied'));
+          expect(nativeCalls, ['readImageMeta']);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
       },
     );
   });
