@@ -1000,13 +1000,14 @@ void main() {
         final messenger = tester.binding.defaultBinaryMessenger;
         final nativeCalls = <String>[];
         messenger.setMockMethodCallHandler(channel, (call) async {
-          if (call.method == 'readImageMeta') {
+          if (call.method == 'readImageContent') {
             nativeCalls.add(call.method);
-            return const <String, Object?>{
+            return <String, Object?>{
               'mimeType': 'image/png',
-              'size': 2048,
+              'size': 4,
               'width': 640,
               'height': 480,
+              'bytes': [1, 2, 3, 4],
             };
           }
           fail('Unexpected platform call: ${call.method}');
@@ -1032,7 +1033,7 @@ void main() {
           expect(payload['kind'], 'image');
           expect(payload['metadata'], {
             'mimeType': 'image/png',
-            'size': 2048,
+            'size': 4,
             'width': 640,
             'height': 480,
           });
@@ -1040,10 +1041,12 @@ void main() {
             (payload['decision'] as Map<String, dynamic>)['admission'],
             'allowed',
           );
+          expect(payload['contentBase64'], 'AQIDBA==');
+          expect(payload['sizeBytes'], 4);
           expect(payload.containsKey('degradation'), isFalse);
           expect(payload.containsKey('content'), isFalse);
           expect(approved.metadata?['toolPermission'], isNull);
-          expect(nativeCalls, ['readImageMeta']);
+          expect(nativeCalls, ['readImageContent']);
 
           final deniedFuture = handler(LocalToolNames.clipboard, const {
             'action': 'read_image',
@@ -1060,7 +1063,7 @@ void main() {
           final denied = ClientToolResult.fromHandler(await deniedFuture);
           expect(denied.metadata?['toolPermissionError'], 'approval_denied');
           expect(denied.content, contains('approval_denied'));
-          expect(nativeCalls, ['readImageMeta']);
+          expect(nativeCalls, ['readImageContent']);
         } finally {
           debugDefaultTargetPlatformOverride = null;
         }
