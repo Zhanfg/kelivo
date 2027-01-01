@@ -6,9 +6,10 @@ import 'tool_capability_contract.dart';
 
 /// Typed wrapper over the Android `app.clipboard_mime` method channel.
 ///
-/// Native methods only return clipboard metadata, a URI string or HTML text;
-/// they never return binary payloads. All failures cross this boundary as
-/// typed results instead of exceptions.
+/// Native methods return clipboard metadata, a URI string, HTML text, or
+/// bounded image/file content bytes up to [maxContentBytes]; they never return
+/// the clipboard URI. All failures cross this boundary as typed results
+/// instead of exceptions.
 final class ClipboardNativeChannel {
   ClipboardNativeChannel({
     MethodChannel? channel,
@@ -20,6 +21,9 @@ final class ClipboardNativeChannel {
        _contract = contract;
 
   static const String channelName = 'app.clipboard_mime';
+
+  /// Hard cap on clipboard content transferred to Dart, in raw bytes.
+  static const int maxContentBytes = 4 * 1024 * 1024;
 
   final MethodChannel _channel;
   final ToolPlatform _platform;
@@ -102,6 +106,22 @@ final class ClipboardNativeChannel {
     authorized: authorized,
   );
 
+  /// Reads image metadata and content bytes up to [maxContentBytes].
+  Future<ClipboardContentResult> readImageContent({required bool authorized}) =>
+      _readContent(
+        kind: ClipboardPayloadKind.image,
+        method: 'readImageContent',
+        authorized: authorized,
+      );
+
+  /// Reads file metadata and content bytes up to [maxContentBytes].
+  Future<ClipboardContentResult> readFileContent({required bool authorized}) =>
+      _readContent(
+        kind: ClipboardPayloadKind.file,
+        method: 'readFileContent',
+        authorized: authorized,
+      );
+
   /// Admission for image reads without invoking the native channel.
   ClipboardReadDecision imageReadAdmission() => _contract.evaluateRead(
     platform: _platform,
@@ -178,6 +198,60 @@ final class ClipboardNativeChannel {
     }
   }
 
+  Future<ClipboardContentResult> _readContent({
+    required ClipboardPayloadKind kind,
+    required String method,
+    required bool authorized,
+  }) async {
+    final decision = _contract.evaluateRead(
+      platform: _platform,
+      kind: kind,
+      authorized: authorized,
+    );
+    if (!decision.allowed) {
+      return ClipboardContentResult(decision: decision);
+    }
+    try {
+      final raw = await _channel.invokeMethod<Object?>(method);
+      if (raw is! Map) {
+        return ClipboardContentResult(decision: decision);
+      }
+      final fields = raw.cast<Object?, Object?>();
+      final metadata = _metadataFrom(fields);
+      final bytes = _bytesFrom(fields['bytes']);
+      final tooLarge =
+          fields['tooLarge'] == true ||
+          (bytes != null && bytes.length > maxContentBytes);
+      return ClipboardContentResult(
+        decision: decision,
+        metadata: metadata,
+        bytes: tooLarge ? null : bytes,
+        tooLarge: tooLarge,
+      );
+    } on MissingPluginException {
+      return ClipboardContentResult(
+        decision: decision,
+        degradation: _degradation(
+          requestedKind: kind,
+          code: 'native_channel_unavailable',
+          message:
+              'Clipboard native channel is unavailable on ${_platform.name}.',
+        ),
+      );
+    } on PlatformException catch (error) {
+      return ClipboardContentResult(
+        decision: decision,
+        degradation: _degradation(
+          requestedKind: kind,
+          code: 'native_channel_error',
+          message:
+              'Clipboard ${kind.name} read failed on ${_platform.name}: '
+              '${error.code}.',
+        ),
+      );
+    }
+  }
+
   Future<ClipboardReadResult> _read({
     required ClipboardPayloadKind kind,
     required String method,
@@ -233,6 +307,20 @@ final class ClipboardNativeChannel {
   );
 }
 
+Uint8List? _bytesFrom(Object? raw) {
+  if (raw is Uint8List) return raw;
+  if (raw is List) {
+    final bytes = Uint8List(raw.length);
+    for (var i = 0; i < raw.length; i++) {
+      final value = raw[i];
+      if (value is! int || value < 0 || value > 255) return null;
+      bytes[i] = value;
+    }
+    return bytes;
+  }
+  return null;
+}
+
 ToolPlatform _hostPlatform() {
   if (kIsWeb) return ToolPlatform.web;
   return switch (defaultTargetPlatform) {
@@ -280,6 +368,28 @@ final class ClipboardMetadataResult {
 
   bool get allowed => decision.allowed;
   bool get hasMetadata => metadata != null;
+  bool get degraded => degradation != null;
+}
+
+/// Non-throwing result for an image or file clipboard content read.
+final class ClipboardContentResult {
+  const ClipboardContentResult({
+    required this.decision,
+    this.metadata,
+    this.bytes,
+    this.tooLarge = false,
+    this.degradation,
+  });
+
+  final ClipboardReadDecision decision;
+  final Map<String, Object?>? metadata;
+  final Uint8List? bytes;
+  final bool tooLarge;
+  final ClipboardDegradation? degradation;
+
+  bool get allowed => decision.allowed;
+  bool get hasMetadata => metadata != null;
+  bool get hasBytes => bytes != null;
   bool get degraded => degradation != null;
 }
 

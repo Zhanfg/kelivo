@@ -749,10 +749,12 @@ class LocalToolsService {
           'offered MIME types and kinds only, with no content. read_uri and '
           'read_html read those clipboard payloads. read_image and read_file '
           'require visible per-call user authorization and return metadata '
-          'only: MIME type and size, plus dimensions for images or display '
-          'name for files; they never return content or the URI. '
-          'Credential-shaped content in text, URI, and HTML reads is redacted '
-          'before being returned.',
+          'plus content up to 4 MiB: MIME type and size, plus dimensions for '
+          'images or display name for files, and either base64 content or '
+          'redacted UTF-8 text for text-like files; larger payloads return '
+          'metadata with content omitted, and they never return the URI. '
+          'Credential-shaped content in text, URI, HTML, and text-file reads '
+          'is redacted before being returned.',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -1309,9 +1311,9 @@ class LocalToolsService {
           final decision = channel.imageReadAdmission();
           return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
         }
-        final result = await channel.readImageMetadata(authorized: true);
+        final result = await channel.readImageContent(authorized: true);
         return jsonEncode(
-          _clipboardMetadataResultJson(ClipboardPayloadKind.image, result),
+          _clipboardContentResultJson(ClipboardPayloadKind.image, result),
         );
       case 'read_file':
         final channel = ClipboardNativeChannel();
@@ -1319,24 +1321,67 @@ class LocalToolsService {
           final decision = channel.fileReadAdmission();
           return jsonEncode(_clipboardAuthorizationRequiredJson(decision));
         }
-        final result = await channel.readFileMetadata(authorized: true);
+        final result = await channel.readFileContent(authorized: true);
         return jsonEncode(
-          _clipboardMetadataResultJson(ClipboardPayloadKind.file, result),
+          _clipboardContentResultJson(ClipboardPayloadKind.file, result),
         );
       default:
         throw ArgumentError('unknown clipboard action: $action');
     }
   }
 
-  static Map<String, Object?> _clipboardMetadataResultJson(
+  static Map<String, Object?> _clipboardContentResultJson(
     ClipboardPayloadKind kind,
-    ClipboardMetadataResult result,
-  ) => {
-    'kind': kind.name,
-    'metadata': result.metadata,
-    'decision': result.decision.toJson(),
-    if (result.degradation != null) 'degradation': result.degradation!.toJson(),
-  };
+    ClipboardContentResult result,
+  ) {
+    final json = <String, Object?>{
+      'kind': kind.name,
+      'metadata': result.metadata,
+      'decision': result.decision.toJson(),
+      if (result.degradation != null)
+        'degradation': result.degradation!.toJson(),
+    };
+    if (result.tooLarge) {
+      json['contentOmitted'] = 'too_large';
+      final size = result.metadata?['size'];
+      if (size is num) json['sizeBytes'] = size.toInt();
+      return json;
+    }
+    final bytes = result.bytes;
+    if (bytes == null) return json;
+    json['sizeBytes'] = bytes.length;
+    if (kind == ClipboardPayloadKind.file) {
+      final mimeType = result.metadata?['mimeType'];
+      if (mimeType is String && _isTextLikeClipboardMime(mimeType)) {
+        try {
+          final text = utf8.decode(bytes);
+          const contract = ClipboardMimeContract();
+          final cleanup = contract.cleanupDecision(
+            kind: ClipboardPayloadKind.text,
+            content: text,
+          );
+          json['text'] = cleanup.requiresCleanup
+              ? contract.redactSensitiveContent(text)
+              : text;
+          if (cleanup.requiresCleanup) json['cleanup'] = cleanup.toJson();
+          return json;
+        } on FormatException {
+          // Malformed UTF-8 falls back to the base64 path.
+        }
+      }
+    }
+    json['contentBase64'] = base64Encode(bytes);
+    return json;
+  }
+
+  static bool _isTextLikeClipboardMime(String mimeType) {
+    final normalized = mimeType.split(';').first.trim().toLowerCase();
+    return normalized.startsWith('text/') ||
+        normalized == 'application/json' ||
+        normalized == 'application/xml' ||
+        normalized.endsWith('+json') ||
+        normalized.endsWith('+xml');
+  }
 
   static Map<String, Object?> _clipboardReadResultJson(
     ClipboardPayloadKind kind,

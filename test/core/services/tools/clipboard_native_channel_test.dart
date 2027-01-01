@@ -333,4 +333,164 @@ void main() {
       expect(calls, isEmpty);
     },
   );
+
+  test('unauthorized content reads do not invoke the channel', () async {
+    mockHandler((call) async {
+      fail('channel should not be invoked for ${call.method}');
+    });
+    final clipboard = service();
+
+    final image = await clipboard.readImageContent(authorized: false);
+    expect(image.allowed, isFalse);
+    expect(image.metadata, isNull);
+    expect(image.bytes, isNull);
+    expect(image.tooLarge, isFalse);
+    expect(image.degradation, isNull);
+    expect(
+      image.decision.admission,
+      ClipboardReadAdmission.authorizationRequired,
+    );
+    expect(image.decision.reason, 'authorization_required');
+
+    final file = await service(
+      platform: ToolPlatform.linux,
+    ).readFileContent(authorized: false);
+    expect(file.allowed, isFalse);
+    expect(file.metadata, isNull);
+    expect(file.bytes, isNull);
+    expect(file.tooLarge, isFalse);
+    expect(
+      file.decision.admission,
+      ClipboardReadAdmission.authorizationRequired,
+    );
+    expect(calls, isEmpty);
+  });
+
+  test('authorized content reads return metadata and raw bytes only', () async {
+    final imageBytes = Uint8List.fromList([137, 80, 78, 71, 1, 2, 3]);
+    final fileBytes = Uint8List.fromList([37, 80, 68, 70]);
+    mockHandler((call) async {
+      switch (call.method) {
+        case 'readImageContent':
+          return <String, Object?>{
+            'mimeType': 'image/png',
+            'size': 7,
+            'width': 640,
+            'height': 480,
+            'bytes': imageBytes,
+            'uri': 'content://secret/image',
+            'content': 'not-a-metadata-key',
+          };
+        case 'readFileContent':
+          return <String, Object?>{
+            'mimeType': 'application/pdf',
+            'size': 4,
+            'displayName': 'report.pdf',
+            'bytes': fileBytes,
+            'uri': 'content://secret/file',
+          };
+        default:
+          fail('Unexpected platform call: ${call.method}');
+      }
+    });
+    final clipboard = service();
+
+    final image = await clipboard.readImageContent(authorized: true);
+    expect(image.allowed, isTrue);
+    expect(image.degraded, isFalse);
+    expect(image.tooLarge, isFalse);
+    expect(image.metadata, {
+      'mimeType': 'image/png',
+      'size': 7,
+      'width': 640,
+      'height': 480,
+    });
+    expect(image.bytes, imageBytes);
+    expect(image.metadata!.containsKey('uri'), isFalse);
+
+    final file = await service(
+      platform: ToolPlatform.linux,
+    ).readFileContent(authorized: true);
+    expect(file.allowed, isTrue);
+    expect(file.degraded, isFalse);
+    expect(file.tooLarge, isFalse);
+    expect(file.metadata, {
+      'mimeType': 'application/pdf',
+      'size': 4,
+      'displayName': 'report.pdf',
+    });
+    expect(file.bytes, fileBytes);
+    expect(file.metadata!.containsKey('uri'), isFalse);
+    expect(calls, ['readImageContent', 'readFileContent']);
+  });
+
+  test('native tooLarge content result exposes no bytes', () async {
+    mockHandler((call) async {
+      return <String, Object?>{
+        'mimeType': 'image/png',
+        'size': ClipboardNativeChannel.maxContentBytes + 1,
+        'tooLarge': true,
+      };
+    });
+
+    final result = await service().readImageContent(authorized: true);
+
+    expect(result.allowed, isTrue);
+    expect(result.tooLarge, isTrue);
+    expect(result.bytes, isNull);
+    expect(
+      result.metadata?['size'],
+      ClipboardNativeChannel.maxContentBytes + 1,
+    );
+  });
+
+  test('Dart side drops over-cap bytes and marks tooLarge', () async {
+    final oversized = Uint8List(ClipboardNativeChannel.maxContentBytes + 1);
+    mockHandler((call) async {
+      return <String, Object?>{
+        'mimeType': 'image/png',
+        'size': oversized.length,
+        'bytes': oversized,
+      };
+    });
+
+    final result = await service().readImageContent(authorized: true);
+
+    expect(result.allowed, isTrue);
+    expect(result.tooLarge, isTrue);
+    expect(result.bytes, isNull);
+    expect(result.metadata?['size'], oversized.length);
+  });
+
+  test('content reads map null result and channel failures', () async {
+    mockHandler((call) async => null);
+    final absent = await service().readImageContent(authorized: true);
+    expect(absent.allowed, isTrue);
+    expect(absent.metadata, isNull);
+    expect(absent.bytes, isNull);
+    expect(absent.tooLarge, isFalse);
+    expect(absent.degraded, isFalse);
+
+    mockHandler((call) async {
+      throw MissingPluginException('not registered');
+    });
+    final missing = await service(
+      platform: ToolPlatform.linux,
+    ).readFileContent(authorized: true);
+    expect(missing.allowed, isTrue);
+    expect(missing.bytes, isNull);
+    expect(missing.degraded, isTrue);
+    expect(missing.degradation!.code, 'native_channel_unavailable');
+    expect(missing.degradation!.requestedKind, ClipboardPayloadKind.file);
+
+    mockHandler((call) async {
+      throw PlatformException(code: 'clipboard_unavailable');
+    });
+    final failed = await service().readImageContent(authorized: true);
+    expect(failed.allowed, isTrue);
+    expect(failed.bytes, isNull);
+    expect(failed.degraded, isTrue);
+    expect(failed.degradation!.code, 'native_channel_error');
+    expect(failed.degradation!.requestedKind, ClipboardPayloadKind.image);
+  });
 }

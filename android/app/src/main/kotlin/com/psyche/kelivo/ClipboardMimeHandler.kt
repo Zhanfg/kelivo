@@ -7,7 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import io.flutter.plugin.common.MethodChannel
 
-/** Metadata and first-item text/URI access for `app.clipboard_mime`. */
+/** Metadata, first-item text/URI access and bounded content reads for `app.clipboard_mime`. */
 class ClipboardMimeHandler(context: Context) {
     private val appContext = context.applicationContext
     private val clipboard =
@@ -20,6 +20,8 @@ class ClipboardMimeHandler(context: Context) {
             "readHtml" -> result.success(readHtml())
             "readImageMeta" -> result.success(readMeta(image = true))
             "readFileMeta" -> result.success(readMeta(image = false))
+            "readImageContent" -> result.success(readContent(image = true))
+            "readFileContent" -> result.success(readContent(image = false))
             else -> result.notImplemented()
         }
     }
@@ -53,6 +55,10 @@ class ClipboardMimeHandler(context: Context) {
 
     private fun readMeta(image: Boolean): Map<String, Any>? {
         val uri = firstClipUri() ?: return null
+        return readMeta(uri, image)
+    }
+
+    private fun readMeta(uri: Uri, image: Boolean): Map<String, Any> {
         val metadata = linkedMapOf<String, Any>()
         resolveMimeType(uri)?.let { metadata["mimeType"] = it }
         resolveSize(uri)?.let { metadata["size"] = it }
@@ -65,6 +71,45 @@ class ClipboardMimeHandler(context: Context) {
             resolveDisplayName(uri)?.let { metadata["displayName"] = it }
         }
         return metadata
+    }
+
+    private fun readContent(image: Boolean): Map<String, Any>? {
+        val uri = firstClipUri() ?: return null
+        return try {
+            val metadata = readMeta(uri, image)
+            val declaredSize = (metadata["size"] as? Number)?.toLong()
+            if (declaredSize != null && declaredSize > MAX_CONTENT_BYTES) {
+                metadata["tooLarge"] = true
+                return metadata
+            }
+            val stream =
+                appContext.contentResolver.openInputStream(uri) ?: return null
+            val bytes = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(READ_CHUNK_BYTES)
+            var total = 0
+            stream.use { input ->
+                while (total <= MAX_CONTENT_BYTES) {
+                    val remaining = MAX_CONTENT_BYTES + 1 - total
+                    val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                    if (read < 0) break
+                    total += read
+                    bytes.write(buffer, 0, read)
+                }
+            }
+            if (total > MAX_CONTENT_BYTES) {
+                metadata["tooLarge"] = true
+            } else {
+                metadata["bytes"] = bytes.toByteArray()
+            }
+            metadata
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private companion object {
+        const val MAX_CONTENT_BYTES = 4 * 1024 * 1024
+        const val READ_CHUNK_BYTES = 8 * 1024
     }
 
     private fun firstClipUri(): Uri? = try {
