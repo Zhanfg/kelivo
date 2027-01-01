@@ -750,7 +750,9 @@ class LocalToolsService {
           'read_html read those clipboard payloads. read_image and read_file '
           'require visible per-call user authorization and return metadata '
           'only: MIME type and size, plus dimensions for images or display '
-          'name for files; they never return content or the URI.',
+          'name for files; they never return content or the URI. '
+          'Credential-shaped content in text, URI, and HTML reads is redacted '
+          'before being returned.',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -1264,7 +1266,19 @@ class LocalToolsService {
     switch (action) {
       case 'read':
         final data = await Clipboard.getData(Clipboard.kTextPlain);
-        return jsonEncode({'text': data?.text ?? ''});
+        final text = data?.text ?? '';
+        const contract = ClipboardMimeContract();
+        final cleanup = contract.cleanupDecision(
+          kind: ClipboardPayloadKind.text,
+          content: text,
+        );
+        if (!cleanup.requiresCleanup) {
+          return jsonEncode({'text': text});
+        }
+        return jsonEncode({
+          'text': contract.redactSensitiveContent(text),
+          'cleanup': cleanup.toJson(),
+        });
       case 'write':
         final text = args['text']?.toString();
         if (text == null) {
@@ -1327,12 +1341,21 @@ class LocalToolsService {
   static Map<String, Object?> _clipboardReadResultJson(
     ClipboardPayloadKind kind,
     ClipboardReadResult result,
-  ) => {
-    'kind': kind.name,
-    'value': result.value,
-    'decision': result.decision.toJson(),
-    if (result.degradation != null) 'degradation': result.degradation!.toJson(),
-  };
+  ) {
+    const contract = ClipboardMimeContract();
+    final value = result.value;
+    final cleanup = contract.cleanupDecision(kind: kind, content: value);
+    return {
+      'kind': kind.name,
+      'value': cleanup.requiresCleanup && value != null
+          ? contract.redactSensitiveContent(value)
+          : value,
+      'decision': result.decision.toJson(),
+      if (result.degradation != null)
+        'degradation': result.degradation!.toJson(),
+      if (cleanup.requiresCleanup) 'cleanup': cleanup.toJson(),
+    };
+  }
 
   static Map<String, Object?> _clipboardAuthorizationRequiredJson(
     ClipboardReadDecision decision,
